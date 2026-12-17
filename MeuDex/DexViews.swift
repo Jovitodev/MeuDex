@@ -359,11 +359,11 @@ struct MoveDetailView: View {
                 }
                 if let effect = Lang.pick(move.effectEntries, language: \.language.name, value: \.shortEffect) {
                     Section("Efeito") {
-                        Text(effect.replacingOccurrences(of: "$effect_chance", with: "\(move.effectChance ?? 0)"))
+                        TranslatedText(effect.replacingOccurrences(of: "$effect_chance", with: "\(move.effectChance ?? 0)"))
                     }
                 }
                 if let flavor = Lang.pick(move.flavorTextEntries, language: \.language.name, value: \.flavorText) {
-                    Section("Descrição no jogo") { Text(flavor.cleanedFlavor) }
+                    Section("Descrição no jogo") { TranslatedText(flavor.cleanedFlavor) }
                 }
                 let learners = move.learnedByPokemon.compactMap { $0.id }.compactMap { store.entry($0) }
                 if !learners.isEmpty {
@@ -464,7 +464,7 @@ struct AbilityRow: View {
         VStack(alignment: .leading, spacing: 4) {
             Text(ability?.names.localized(fallback: name.pretty) ?? name.pretty).font(.subheadline.bold())
             if let ability, let short = Lang.pick(ability.effectEntries, language: \.language.name, value: \.shortEffect) {
-                Text(short).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                TranslatedText(short).font(.caption).foregroundStyle(.secondary).lineLimit(2)
             }
         }
         .task {
@@ -483,10 +483,10 @@ struct AbilityDetailView: View {
         List {
             if let ability {
                 if let effect = Lang.pick(ability.effectEntries, language: \.language.name, value: \.effect) {
-                    Section("Efeito") { Text(effect.cleanedFlavor) }
+                    Section("Efeito") { TranslatedText(effect.cleanedFlavor) }
                 }
                 if let flavor = Lang.pick(ability.flavorTextEntries, language: \.language.name, value: \.flavorText) {
-                    Section("Descrição no jogo") { Text(flavor.cleanedFlavor) }
+                    Section("Descrição no jogo") { TranslatedText(flavor.cleanedFlavor) }
                 }
                 Section("Pokémon com esta habilidade") {
                     ForEach(ability.pokemon, id: \.pokemon.name) { p in
@@ -772,7 +772,7 @@ struct ItemCard: View {
                     .padding(.vertical, 3)
                     .background(color.opacity(0.15), in: Capsule())
                     if let text = Lang.pick(item.flavorTextEntries, language: \.language.name, value: \.text) {
-                        Text(text.cleanedFlavor).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                        TranslatedText(text.cleanedFlavor).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                     }
                 }
             }
@@ -807,10 +807,10 @@ struct ItemDetailView: View {
                     if let cost = item.cost, cost > 0 { InfoRow(label: "Preço", value: "₽ \(cost)") }
                 }
                 if let effect = Lang.pick(item.effectEntries, language: \.language.name, value: \.effect) {
-                    Section("Efeito") { Text(effect.cleanedFlavor) }
+                    Section("Efeito") { TranslatedText(effect.cleanedFlavor) }
                 }
                 if let text = Lang.pick(item.flavorTextEntries, language: \.language.name, value: \.text) {
-                    Section("Descrição no jogo") { Text(text.cleanedFlavor) }
+                    Section("Descrição no jogo") { TranslatedText(text.cleanedFlavor) }
                 }
             } else if failed {
                 Text("Não foi possível carregar este item.").foregroundStyle(.secondary)

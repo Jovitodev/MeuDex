@@ -173,7 +173,7 @@ struct PokemonDetailView: View {
 
             HStack(spacing: 6) {
                 if let species, let genus = Lang.pick(species.genera, language: \.language.name, value: \.genus) {
-                    Text(genus)
+                    TranslatedText(genus)
                 }
                 if let entry, !entry.isDefault {
                     Text("•")
@@ -362,7 +362,7 @@ struct InfoTab: View {
                             if i > 0 { Divider() }
                             VStack(spacing: 6) {
                                 Text(e.version).font(.caption).foregroundStyle(e.color)
-                                Text(e.text).font(.caption).multilineTextAlignment(.center)
+                                TranslatedText(e.text).font(.caption).multilineTextAlignment(.center)
                             }
                             .padding(8)
                             .frame(maxWidth: .infinity)
@@ -452,7 +452,7 @@ struct InfoTab: View {
                     ForEach(Array(flavors.enumerated()), id: \.offset) { _, f in
                         VStack(alignment: .leading, spacing: 4) {
                             Text("Pokémon \(f.version?.name.pretty ?? "")").font(.caption.bold()).foregroundStyle(color)
-                            Text(f.flavorText.cleanedFlavor).font(.subheadline)
+                            TranslatedText(f.flavorText.cleanedFlavor).font(.subheadline)
                         }
                     }
                 }

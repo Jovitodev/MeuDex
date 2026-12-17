@@ -132,6 +132,7 @@ struct RootView: View {
 struct SideMenu: View {
     @EnvironmentObject private var store: DexStore
     let select: (DexSection) -> Void
+    @AppStorage("translateTexts") private var translate = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -141,7 +142,7 @@ struct SideMenu: View {
             }
             .font(.system(size: 44, weight: .heavy, design: .rounded))
             .padding(.horizontal, 24)
-            .padding(.top, 24)
+            .padding(.top, 12)
             .padding(.bottom, 16)
 
             ScrollView {
@@ -172,22 +173,32 @@ struct SideMenu: View {
             }
 
             Divider()
-            HStack {
-                Image(systemName: "checkmark.seal.fill").foregroundStyle(.green)
-                Text("\(store.caught.count) capturados")
-                Spacer()
-                Image(systemName: "sparkles").foregroundStyle(.yellow)
-                Text("\(store.shinyCaught.count)")
+            VStack(spacing: 12) {
+                Toggle(isOn: $translate) {
+                    Label("Traduzir textos para português", systemImage: "character.bubble")
+                }
+                .tint(Color.accentColor)
+                HStack {
+                    Image(systemName: "checkmark.seal.fill").foregroundStyle(.green)
+                    Text("\(store.caught.count) capturados")
+                    Spacer()
+                    Image(systemName: "sparkles").foregroundStyle(.yellow)
+                    Text("\(store.shinyCaught.count)")
+                }
+                .foregroundStyle(.secondary)
             }
             .font(.footnote)
-            .foregroundStyle(.secondary)
             .padding(20)
         }
         .frame(width: 300)
         .frame(maxHeight: .infinity)
-        .background(Color(.systemBackground))
-        .clipShape(UnevenRoundedRectangle(bottomTrailingRadius: 28, topTrailingRadius: 28))
-        .ignoresSafeArea(edges: .bottom)
+        // O fundo vai até as bordas da tela (atrás da Dynamic Island e da barra inferior),
+        // e o conteúdo fica dentro da área segura, abaixo da Dynamic Island
+        .background {
+            UnevenRoundedRectangle(bottomTrailingRadius: 36, topTrailingRadius: 36)
+                .fill(Color(.systemBackground))
+                .ignoresSafeArea()
+        }
     }
 }
 
