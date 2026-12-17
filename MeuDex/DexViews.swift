@@ -2,35 +2,103 @@ import SwiftUI
 
 // MARK: - Dex de Brilhantes
 
+enum ShinyFilter: String, CaseIterable, Identifiable {
+    case all = "Todos"
+    case owned = "Marcados"
+    case missing = "Faltando"
+    var id: String { rawValue }
+}
+
 struct ShinyDexView: View {
     @EnvironmentObject private var store: DexStore
+    @State private var filter: ShinyFilter = .all
+    @State private var showSearch = false
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 3)
 
     var body: some View {
-        let items = store.items
-        let done = items.filter { store.shinyCaught.contains($0.id) }.count
+        let base = store.items
+        let done = base.filter { store.shinyCaught.contains($0.id) }.count
+        let items: [ListItem] = {
+            switch filter {
+            case .all: return base
+            case .owned: return base.filter { store.shinyCaught.contains($0.id) }
+            case .missing: return base.filter { !store.shinyCaught.contains($0.id) }
+            }
+        }()
+
         VStack(spacing: 0) {
+            FilterBar(showSearch: $showSearch)
+            if showSearch { SearchField(text: $store.search, prompt: "Nome ou número") }
+
+            Picker("Mostrar", selection: $filter.animation(.snappy)) {
+                ForEach(ShinyFilter.allCases) { f in
+                    Text(f == .owned ? "\(f.rawValue) (\(done))" : f.rawValue).tag(f)
+                }
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal)
+
             HStack(spacing: 10) {
                 Image(systemName: "sparkles").foregroundStyle(.yellow)
-                ProgressView(value: Double(done), total: Double(max(items.count, 1)))
+                ProgressView(value: Double(done), total: Double(max(base.count, 1)))
                     .tint(.yellow)
-                Text("\(items.isEmpty ? 0 : done * 100 / items.count)% · \(done)/\(items.count)")
+                Text("\(base.isEmpty ? 0 : done * 100 / base.count)% · \(done)/\(base.count)")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
             .padding(.horizontal)
             .padding(.vertical, 10)
 
-            ScrollView {
-                LazyVGrid(columns: columns, spacing: 10) {
-                    ForEach(items) { item in
-                        ShinyCell(item: item)
+            if items.isEmpty {
+                ContentUnavailableView(
+                    filter == .owned ? "Nenhum brilhante marcado" : "Nada encontrado",
+                    systemImage: "sparkles",
+                    description: Text(filter == .owned
+                                      ? "Toque no ✦ de um Pokémon para marcá-lo como brilhante capturado."
+                                      : "Tente limpar os filtros.")
+                )
+            } else {
+                ScrollView {
+                    LazyVGrid(columns: columns, spacing: 10) {
+                        ForEach(items) { item in
+                            ShinyCell(item: item)
+                                .scrollTransition { content, phase in
+                                    content.opacity(phase.isIdentity ? 1 : 0.4).scaleEffect(phase.isIdentity ? 1 : 0.9)
+                                }
+                        }
                     }
+                    .padding(.horizontal)
+                    .padding(.bottom, 30)
                 }
-                .padding(.horizontal)
-                .padding(.bottom, 30)
             }
         }
+    }
+}
+
+struct SearchField: View {
+    @Binding var text: String
+    let prompt: String
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField(prompt, text: $text)
+                .focused($focused)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            if !text.isEmpty {
+                Button { text = "" } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(10)
+        .background(Color(.systemGray6), in: RoundedRectangle(cornerRadius: 12))
+        .padding(.horizontal)
+        .padding(.bottom, 8)
+        .onAppear { focused = true }
+        .transition(.move(edge: .top).combined(with: .opacity))
     }
 }
 
@@ -65,32 +133,144 @@ struct ShinyCell: View {
 // MARK: - Dex de Movimentos
 
 struct MovesDexView: View {
+    @EnvironmentObject private var store: DexStore
     @State private var moves: [NamedResource] = []
     @State private var search = ""
     @State private var failed = false
+    @State private var typeFilter: String?
+    @State private var classFilter: String?
+    @State private var genFilter: Int?
+    @State private var classes: [String: String] = [:]
+    @State private var generations: [String: Int] = [:]
 
     private var filtered: [NamedResource] {
         let q = search.lowercased().replacingOccurrences(of: " ", with: "-")
-        return q.isEmpty ? moves : moves.filter { $0.name.contains(q) }
+        return moves.filter { m in
+            if !q.isEmpty && !m.name.contains(q) { return false }
+            if let typeFilter, store.moveTypes[m.name] != typeFilter { return false }
+            if let classFilter, classes[m.name] != classFilter { return false }
+            if let genFilter, generations[m.name] != genFilter { return false }
+            return true
+        }
     }
 
+    /// Movimentos separados por tipo, na ordem da tabela de tipos
+    private var grouped: [(type: String, moves: [NamedResource])] {
+        var dict: [String: [NamedResource]] = [:]
+        for m in filtered { dict[store.moveTypes[m.name] ?? "other", default: []].append(m) }
+        return (PokeType.all + ["other"]).compactMap { t in
+            guard let list = dict[t], !list.isEmpty else { return nil }
+            return (type: t, moves: list)
+        }
+    }
+
+    private var hasFilters: Bool { typeFilter != nil || classFilter != nil || genFilter != nil }
+
     var body: some View {
-        Group {
+        VStack(spacing: 0) {
+            filterBar
             if moves.isEmpty {
                 if failed {
                     ErrorView(message: "Não foi possível carregar os movimentos.") { Task { await load() } }
                 } else {
                     LoadingView()
                 }
+                Spacer()
             } else {
-                List(filtered, id: \.name) { move in
-                    NavigationLink(value: Route.move(move.name)) { MoveRow(name: move.name) }
+                let groups = grouped
+                List {
+                    if groups.isEmpty {
+                        Text("Nenhum movimento com esses filtros.").foregroundStyle(.secondary)
+                    }
+                    ForEach(groups, id: \.type) { group in
+                        Section {
+                            ForEach(group.moves, id: \.name) { move in
+                                NavigationLink(value: Route.move(move.name)) { MoveRow(name: move.name) }
+                            }
+                        } header: {
+                            HStack {
+                                if group.type == "other" {
+                                    Text("Outros")
+                                } else {
+                                    TypePillLarge(type: group.type).frame(width: 140)
+                                }
+                                Spacer()
+                                Text("\(group.moves.count)").font(.caption.monospacedDigit())
+                            }
+                        }
+                    }
                 }
                 .listStyle(.plain)
             }
         }
         .searchable(text: $search, prompt: "Buscar movimento (em inglês)")
         .task { await load() }
+        .task { await loadIndexes() }
+    }
+
+    private var filterBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                Button {
+                    typeFilter = nil; classFilter = nil; genFilter = nil
+                } label: {
+                    Chip(active: hasFilters) {
+                        Image(systemName: hasFilters ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease")
+                    }
+                }
+
+                Menu {
+                    Picker("Tipo", selection: $typeFilter) {
+                        Text("Todos os tipos").tag(String?.none)
+                        ForEach(PokeType.all, id: \.self) { t in
+                            Label(PokeType.name(t), systemImage: PokeType.icon(t)).tag(String?.some(t))
+                        }
+                    }
+                } label: {
+                    Chip(active: typeFilter != nil) {
+                        HStack(spacing: 4) {
+                            Text(typeFilter.map(PokeType.name) ?? "Tipos")
+                            Image(systemName: "chevron.down").font(.caption2)
+                        }
+                    }
+                }
+
+                Menu {
+                    Picker("Categoria", selection: $classFilter) {
+                        Text("Todas as categorias").tag(String?.none)
+                        ForEach(["physical", "special", "status"], id: \.self) { c in
+                            Text(Labels.damageClass(c)).tag(String?.some(c))
+                        }
+                    }
+                } label: {
+                    Chip(active: classFilter != nil) {
+                        HStack(spacing: 4) {
+                            Text(classFilter.map(Labels.damageClass) ?? "Categoria")
+                            Image(systemName: "chevron.down").font(.caption2)
+                        }
+                    }
+                }
+                .disabled(classes.isEmpty)
+
+                Menu {
+                    Picker("Geração", selection: $genFilter) {
+                        Text("Todas as gerações").tag(Int?.none)
+                        ForEach(1...9, id: \.self) { g in Text("Geração \(g)").tag(Int?.some(g)) }
+                    }
+                } label: {
+                    Chip(active: genFilter != nil) {
+                        HStack(spacing: 4) {
+                            Text(genFilter.map { "Geração \($0)" } ?? "Geração")
+                            Image(systemName: "chevron.down").font(.caption2)
+                        }
+                    }
+                }
+                .disabled(generations.isEmpty)
+            }
+            .padding(.horizontal)
+            .padding(.vertical, 8)
+        }
+        .tint(.primary)
     }
 
     private func load() async {
@@ -103,6 +283,29 @@ struct MovesDexView: View {
         } catch {
             failed = true
         }
+    }
+
+    /// Categoria e geração de cada movimento (3 + 9 requisições, ficam em cache)
+    private func loadIndexes() async {
+        guard classes.isEmpty else { return }
+        var classMap: [String: String] = [:]
+        var genMap: [String: Int] = [:]
+        await withTaskGroup(of: (String, Int, MovesHolder?).self) { group in
+            for c in ["physical", "special", "status"] {
+                group.addTask { (c, 0, try? await API.shared.get(MovesHolder.self, path: "move-damage-class/\(c)")) }
+            }
+            for g in 1...9 {
+                group.addTask { ("", g, try? await API.shared.get(MovesHolder.self, path: "generation/\(g)")) }
+            }
+            for await (c, g, holder) in group {
+                guard let holder else { continue }
+                for m in holder.moves {
+                    if g == 0 { classMap[m.name] = c } else { genMap[m.name] = g }
+                }
+            }
+        }
+        classes = classMap
+        generations = genMap
     }
 }
 
@@ -310,13 +513,78 @@ struct AbilityDetailView: View {
 
 // MARK: - Dex de Itens
 
+enum ItemLabels {
+    static let pocketOrder = ["pokeballs", "medicine", "battle", "berries", "machines", "misc", "key", "mail"]
+
+    static func pocket(_ name: String) -> String {
+        [
+            "misc": "Itens", "medicine": "Remédios", "pokeballs": "Poké Bolas", "machines": "Máquinas",
+            "berries": "Frutas", "mail": "Cartas", "battle": "Batalha", "key": "Itens-chave",
+        ][name] ?? name.pretty
+    }
+
+    static func pocketIcon(_ name: String) -> String {
+        [
+            "misc": "bag.fill", "medicine": "cross.case.fill", "pokeballs": "circle.circle.fill",
+            "machines": "opticaldisc.fill", "berries": "leaf.fill", "mail": "envelope.fill",
+            "battle": "bolt.shield.fill", "key": "key.fill",
+        ][name] ?? "shippingbox.fill"
+    }
+
+    static func pocketColor(_ name: String?) -> Color {
+        switch name {
+        case "misc": .brown
+        case "medicine": .pink
+        case "pokeballs": .red
+        case "machines": .indigo
+        case "berries": .green
+        case "mail": .cyan
+        case "battle": .orange
+        case "key": .yellow
+        default: .gray
+        }
+    }
+
+    static func category(_ name: String) -> String {
+        [
+            "standard-balls": "Bolas padrão", "special-balls": "Bolas especiais", "apricorn-balls": "Bolas de Apricorn",
+            "healing": "Cura", "status-cures": "Cura de status", "revival": "Reviver", "pp-recovery": "Recuperar PP",
+            "vitamins": "Vitaminas", "stat-boosts": "Aumento de status", "evolution": "Evolução",
+            "held-items": "Itens de segurar", "choice": "Itens de escolha", "type-enhancement": "Reforço de tipo",
+            "plates": "Placas", "mega-stones": "Mega Pedras", "z-crystals": "Cristais Z", "tera-shard": "Fragmentos Tera",
+            "all-machines": "Todas as máquinas", "medicine": "Remédios", "collectibles": "Colecionáveis",
+            "loot": "Para vender", "mulch": "Adubo", "flutes": "Flautas", "gameplay": "Jogabilidade",
+            "plot-advancement": "Enredo", "event-items": "Eventos", "training": "Treino",
+            "bad-held-items": "Itens prejudiciais", "jewels": "Joias", "species-specific": "Específicos de espécie",
+            "scarves": "Lenços", "effort-drop": "Reduzir EVs", "in-a-pinch": "Em apuros", "picky-healing": "Cura (sabor)",
+            "type-protection": "Proteção de tipo", "other": "Outros", "spelunking": "Exploração",
+            "dex-completion": "Completar a Dex", "all-mail": "Cartas", "effort-training": "Treino de EVs",
+            "memories": "Memórias", "data-cards": "Cartões de dados", "unused": "Não usados",
+            "baking-only": "Só para culinária", "apricorn-box": "Caixa de Apricorn", "miracle-shooter": "Miracle Shooter",
+            "sandwich-ingredients": "Ingredientes de sanduíche", "picnic": "Piquenique", "tm-materials": "Materiais de MT",
+        ][name] ?? name.pretty
+    }
+}
+
 struct ItemsDexView: View {
     @AppStorage("hideItemTips") private var hideTips = false
-    @State private var categories: [NamedResource] = []
+    @State private var pockets: [ItemPocket] = []
+    @State private var pocket: String?
     @State private var category: String?
     @State private var items: [NamedResource] = []
     @State private var search = ""
     @State private var failed = false
+
+    private var pocketOfCategory: [String: String] {
+        var map: [String: String] = [:]
+        for p in pockets { for c in p.categories { map[c.name] = p.name } }
+        return map
+    }
+
+    private var currentCategories: [NamedResource] {
+        guard let pocket, let p = pockets.first(where: { $0.name == pocket }) else { return [] }
+        return p.categories.sorted { ItemLabels.category($0.name) < ItemLabels.category($1.name) }
+    }
 
     private var filtered: [NamedResource] {
         let q = search.lowercased().replacingOccurrences(of: " ", with: "-")
@@ -324,36 +592,40 @@ struct ItemsDexView: View {
     }
 
     var body: some View {
+        let pocketMap = pocketOfCategory
         ScrollView {
-            VStack(spacing: 10) {
+            VStack(spacing: 12) {
+                // Bolsos (como na mochila do jogo)
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
-                        Menu {
-                            Picker("Categoria", selection: $category) {
-                                Text("Todas as categorias").tag(String?.none)
-                                ForEach(categories, id: \.name) { c in Text(c.name.pretty).tag(String?.some(c.name)) }
-                            }
-                        } label: {
-                            Chip(active: category != nil) {
-                                HStack(spacing: 4) {
-                                    Text(category?.pretty ?? "Categorias de itens")
-                                    Image(systemName: "chevron.down").font(.caption2)
-                                }
-                            }
-                        }
-                        .tint(.primary)
+                        pocketButton(nil)
+                        ForEach(pockets, id: \.name) { p in pocketButton(p.name) }
                     }
                     .padding(.horizontal)
+                }
+
+                // Categorias do bolso escolhido
+                if !currentCategories.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            categoryChip(nil, label: "Todas")
+                            ForEach(currentCategories, id: \.name) { c in
+                                categoryChip(c.name, label: ItemLabels.category(c.name))
+                            }
+                        }
+                        .padding(.horizontal)
+                    }
+                    .transition(.move(edge: .top).combined(with: .opacity))
                 }
 
                 if !hideTips {
                     VStack(alignment: .leading, spacing: 8) {
                         Label("Dicas", systemImage: "lightbulb.fill").font(.subheadline.bold())
-                        Text("• Busque pelo nome em inglês no campo de busca.\n• Filtre pelo chip 'Categorias de itens'.\n• Toque em um item para ver todos os detalhes.")
+                        Text("• Escolha um bolso da mochila e depois uma categoria.\n• Busque pelo nome em inglês no campo de busca.\n• Toque em um item para ver todos os detalhes.")
                             .font(.caption)
                         HStack {
                             Spacer()
-                            Button("Entendi") { hideTips = true }.font(.caption.bold())
+                            Button("Entendi") { withAnimation { hideTips = true } }.font(.caption.bold())
                         }
                     }
                     .padding()
@@ -368,25 +640,75 @@ struct ItemsDexView: View {
                         LoadingView()
                     }
                 } else {
+                    HStack {
+                        Text("\(filtered.count) itens").font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                    }
+                    .padding(.horizontal)
                     LazyVStack(spacing: 10) {
                         ForEach(filtered, id: \.name) { item in
-                            NavigationLink(value: Route.item(item.name)) { ItemCard(name: item.name) }
+                            NavigationLink(value: Route.item(item.name)) { ItemCard(name: item.name, pocketOf: pocketMap) }
                                 .buttonStyle(.plain)
                         }
                     }
                     .padding(.horizontal)
                 }
             }
+            .padding(.vertical, 8)
             .padding(.bottom, 30)
         }
         .searchable(text: $search, prompt: "Buscar item (em inglês)")
         .task {
-            if categories.isEmpty {
-                categories = (try? await API.shared.get(PagedList.self, path: "item-category?limit=200").results
-                    .sorted { $0.name < $1.name }) ?? []
-            }
+            if pockets.isEmpty { await loadPockets() }
         }
-        .task(id: category) { await loadItems() }
+        .task(id: "\(pocket ?? "")/\(category ?? "")") { await loadItems() }
+    }
+
+    private func pocketButton(_ name: String?) -> some View {
+        let selected = pocket == name
+        let color = ItemLabels.pocketColor(name)
+        return Button {
+            withAnimation(.snappy) {
+                pocket = name
+                category = nil
+            }
+        } label: {
+            VStack(spacing: 4) {
+                Image(systemName: name.map(ItemLabels.pocketIcon) ?? "square.grid.2x2.fill")
+                    .font(.title3)
+                    .foregroundStyle(selected ? Color.white : color)
+                    .frame(width: 48, height: 48)
+                    .background(selected ? color : color.opacity(0.15), in: Circle())
+                Text(name.map(ItemLabels.pocket) ?? "Todos")
+                    .font(.caption2)
+                    .foregroundStyle(selected ? Color.primary : Color.secondary)
+                    .lineLimit(1)
+            }
+            .frame(width: 72)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func categoryChip(_ name: String?, label: String) -> some View {
+        Button {
+            withAnimation(.snappy) { category = name }
+        } label: {
+            Chip(active: category == name) { Text(label) }
+        }
+        .tint(.primary)
+    }
+
+    private func loadPockets() async {
+        let list = (try? await API.shared.get(PagedList.self, path: "item-pocket?limit=50").results) ?? []
+        var result: [ItemPocket] = []
+        await withTaskGroup(of: ItemPocket?.self) { group in
+            for p in list {
+                group.addTask { try? await API.shared.get(ItemPocket.self, path: "item-pocket/\(p.name)") }
+            }
+            for await p in group { if let p { result.append(p) } }
+        }
+        let order = ItemLabels.pocketOrder
+        pockets = result.sorted { (order.firstIndex(of: $0.name) ?? 99) < (order.firstIndex(of: $1.name) ?? 99) }
     }
 
     private func loadItems() async {
@@ -395,6 +717,19 @@ struct ItemsDexView: View {
         do {
             if let category {
                 items = try await API.shared.get(ItemCategory.self, path: "item-category/\(category)").items
+            } else if let pocket {
+                let cats = pockets.first { $0.name == pocket }?.categories ?? []
+                var all: [NamedResource] = []
+                await withTaskGroup(of: [NamedResource].self) { group in
+                    for c in cats {
+                        group.addTask {
+                            (try? await API.shared.get(ItemCategory.self, path: "item-category/\(c.name)").items) ?? []
+                        }
+                    }
+                    for await list in group { all += list }
+                }
+                items = all.sorted { $0.name < $1.name }
+                if items.isEmpty { failed = true }
             } else {
                 items = try await API.shared.get(PagedList.self, path: "item?limit=3000").results
                     .filter { ($0.id ?? 0) < 10000 }
@@ -413,26 +748,43 @@ enum ItemSprites {
 
 struct ItemCard: View {
     let name: String
+    var pocketOf: [String: String] = [:]
     @State private var item: Item?
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(item?.category.name.pretty ?? " ")
-                    .font(.caption2)
+        let pocket = item.flatMap { pocketOf[$0.category.name] }
+        let color = ItemLabels.pocketColor(pocket)
+        HStack(alignment: .center, spacing: 12) {
+            RemoteImage(url: ItemSprites.url(name), pixelated: true)
+                .frame(width: 44, height: 44)
+                .padding(6)
+                .background(color.opacity(0.12), in: Circle())
+            VStack(alignment: .leading, spacing: 5) {
+                Text(item?.names.localized(fallback: name.pretty) ?? name.pretty).font(.headline)
+                if let item {
+                    HStack(spacing: 4) {
+                        Image(systemName: pocket.map(ItemLabels.pocketIcon) ?? "tag.fill")
+                        Text(ItemLabels.category(item.category.name))
+                    }
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(color)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background(Color(.systemGray5), in: Capsule())
-                Text(item?.names.localized(fallback: name.pretty) ?? name.pretty).font(.headline)
-                if let item, let text = Lang.pick(item.flavorTextEntries, language: \.language.name, value: \.text) {
-                    Text(text.cleanedFlavor).font(.caption).foregroundStyle(.secondary).lineLimit(3)
+                    .background(color.opacity(0.15), in: Capsule())
+                    if let text = Lang.pick(item.flavorTextEntries, language: \.language.name, value: \.text) {
+                        Text(text.cleanedFlavor).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    }
                 }
             }
-            Spacer()
-            RemoteImage(url: ItemSprites.url(name), pixelated: true).frame(width: 40, height: 40)
+            Spacer(minLength: 0)
         }
-        .padding()
+        .padding(12)
         .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
+        .overlay(alignment: .leading) {
+            UnevenRoundedRectangle(topLeadingRadius: 16, bottomLeadingRadius: 16)
+                .fill(color)
+                .frame(width: 5)
+        }
         .task { if item == nil { item = try? await API.shared.get(Item.self, path: "item/\(name)") } }
     }
 }
@@ -451,7 +803,7 @@ struct ItemDetailView: View {
                         RemoteImage(url: ItemSprites.url(name), pixelated: true).frame(width: 96, height: 96)
                         Spacer()
                     }
-                    InfoRow(label: "Categoria", value: item.category.name.pretty)
+                    InfoRow(label: "Categoria", value: ItemLabels.category(item.category.name))
                     if let cost = item.cost, cost > 0 { InfoRow(label: "Preço", value: "₽ \(cost)") }
                 }
                 if let effect = Lang.pick(item.effectEntries, language: \.language.name, value: \.effect) {
@@ -603,8 +955,12 @@ struct TypeDetailView: View {
 // MARK: - Dex de Evolução
 
 struct EvolutionDexView: View {
+    @EnvironmentObject private var store: DexStore
     @State private var chains: [String] = []
     @State private var failed = false
+    @State private var search = ""
+    @State private var results: [String]?
+    @State private var searching = false
 
     var body: some View {
         Group {
@@ -615,10 +971,16 @@ struct EvolutionDexView: View {
                     LoadingView()
                 }
             } else {
+                let list = results ?? chains
                 ScrollView {
                     LazyVStack(spacing: 12) {
-                        ForEach(chains, id: \.self) { url in
+                        if searching { LoadingView() }
+                        if !searching && list.isEmpty {
+                            ContentUnavailableView.search(text: search)
+                        }
+                        ForEach(list, id: \.self) { url in
                             EvolutionChainCard(url: url)
+                                .transition(.opacity)
                         }
                     }
                     .padding()
@@ -626,7 +988,9 @@ struct EvolutionDexView: View {
                 .background(Color(.systemGroupedBackground))
             }
         }
+        .searchable(text: $search, prompt: "Buscar Pokémon na evolução")
         .task { await load() }
+        .task(id: search) { await runSearch() }
     }
 
     private func load() async {
@@ -637,6 +1001,42 @@ struct EvolutionDexView: View {
         } catch {
             failed = true
         }
+    }
+
+    /// Acha as cadeias que contêm Pokémon com o nome (ou número) buscado
+    private func runSearch() async {
+        let q = search.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !q.isEmpty else {
+            results = nil
+            searching = false
+            return
+        }
+        try? await Task.sleep(for: .milliseconds(350))
+        if Task.isCancelled { return }
+        searching = true
+        let number = Int(q)
+        let matches = store.all
+            .filter { $0.isDefault && ($0.speciesId == number || $0.displayName.lowercased().contains(q)) }
+            .prefix(40)
+            .map(\.speciesId)
+        var found: [(Int, String)] = []
+        await withTaskGroup(of: (Int, String?).self) { group in
+            for id in matches {
+                group.addTask { (id, try? await API.shared.species(id).evolutionChain?.url) }
+            }
+            for await (id, url) in group {
+                if let url { found.append((id, url)) }
+            }
+        }
+        if Task.isCancelled { return }
+        var seen = Set<String>()
+        var ordered: [String] = []
+        for (_, url) in found.sorted(by: { $0.0 < $1.0 }) where !seen.contains(url) {
+            seen.insert(url)
+            ordered.append(url)
+        }
+        withAnimation { results = ordered }
+        searching = false
     }
 }
 
@@ -691,24 +1091,51 @@ struct NaturesDexView: View {
 
 struct LocationsDexView: View {
     @State private var regions: [NamedResource] = []
+    @State private var allLocations: [NamedResource] = []
     @State private var failed = false
+    @State private var search = ""
+
+    private var matches: [NamedResource] {
+        let q = search.lowercased().trimmingCharacters(in: .whitespaces).replacingOccurrences(of: " ", with: "-")
+        return allLocations.filter { $0.name.contains(q) }.sorted { $0.name < $1.name }
+    }
 
     var body: some View {
         List {
-            if regions.isEmpty {
-                if failed {
-                    ErrorView(message: "Não foi possível carregar as regiões.") { Task { await load() } }
-                } else {
-                    LoadingView()
+            if search.isEmpty {
+                if regions.isEmpty {
+                    if failed {
+                        ErrorView(message: "Não foi possível carregar as regiões.") { Task { await load() } }
+                    } else {
+                        LoadingView()
+                    }
                 }
-            }
-            ForEach(regions, id: \.name) { r in
-                NavigationLink(value: Route.region(r.name)) {
-                    Label(r.name.pretty, systemImage: "map")
+                ForEach(regions, id: \.name) { r in
+                    NavigationLink(value: Route.region(r.name)) {
+                        Label(r.name.pretty, systemImage: "map")
+                    }
+                }
+            } else if allLocations.isEmpty {
+                LoadingView()
+            } else {
+                let list = matches
+                if list.isEmpty {
+                    ContentUnavailableView.search(text: search)
+                }
+                ForEach(list, id: \.name) { loc in
+                    NavigationLink(value: Route.location(loc.name)) {
+                        Label(loc.name.pretty, systemImage: "mappin.and.ellipse")
+                    }
                 }
             }
         }
+        .searchable(text: $search, prompt: "Buscar local (ex.: route 1, viridian)")
         .task { await load() }
+        .task(id: search.isEmpty) {
+            if !search.isEmpty && allLocations.isEmpty {
+                allLocations = (try? await API.shared.get(PagedList.self, path: "location?limit=3000").results) ?? []
+            }
+        }
     }
 
     private func load() async {

@@ -141,6 +141,7 @@ final class DexStore: ObservableObject {
     // Dados
     @Published var all: [DexEntry] = []
     @Published var typesById: [Int: [String]] = [:]
+    @Published var moveTypes: [String: String] = [:]
     @Published var regional: [Int: Int] = [:]
     @Published var isLoading = false
     @Published var regionalLoading = false
@@ -229,12 +230,14 @@ final class DexStore: ObservableObject {
         }
 
         var slots: [Int: [(Int, String)]] = [:]
+        var moveTypeMap: [String: String] = [:]
         await withTaskGroup(of: TypeInfo?.self) { group in
             for type in PokeType.all {
                 group.addTask { try? await API.shared.get(TypeInfo.self, path: "type/\(type)") }
             }
             for await info in group {
                 guard let info else { continue }
+                for m in info.moves { moveTypeMap[m.name] = info.name }
                 for p in info.pokemon {
                     guard let id = p.pokemon.id else { continue }
                     slots[id, default: []].append((p.slot, info.name))
@@ -242,6 +245,7 @@ final class DexStore: ObservableObject {
             }
         }
         typesById = slots.mapValues { $0.sorted { $0.0 < $1.0 }.map(\.1) }
+        moveTypes = moveTypeMap
 
         await loadRegional()
     }

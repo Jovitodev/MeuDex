@@ -18,40 +18,96 @@ struct MeuDexApp: App {
 struct RootView: View {
     @EnvironmentObject private var store: DexStore
     @State private var menuOpen = false
+    /// Arraste em andamento: > 0 abrindo pela borda, < 0 fechando
+    @State private var drag: CGFloat = 0
+    private let menuWidth: CGFloat = 300
+
+    /// 0 = menu fechado, 1 = menu aberto
+    private var progress: CGFloat {
+        if menuOpen { return max(0, 1 + min(drag, 0) / menuWidth) }
+        return min(1, max(drag, 0) / menuWidth)
+    }
 
     var body: some View {
         ZStack(alignment: .leading) {
             NavigationStack(path: $store.path) {
-                sectionView
-                    .navigationTitle(store.section == .pokedex ? "Pokédex" : store.section.title)
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .topBarLeading) {
-                            Button {
-                                withAnimation(.easeOut(duration: 0.25)) { menuOpen = true }
-                            } label: {
-                                Image(systemName: "line.3.horizontal")
-                            }
-                            .tint(.primary)
+                ZStack {
+                    sectionView
+                        .id(store.section)
+                        .transition(.asymmetric(
+                            insertion: .move(edge: .trailing).combined(with: .opacity),
+                            removal: .opacity
+                        ))
+                }
+                .navigationTitle(store.section == .pokedex ? "Pokédex" : store.section.title)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button { setMenu(true) } label: {
+                            Image(systemName: "line.3.horizontal")
                         }
-                        ToolbarItem(placement: .topBarTrailing) { GameChips() }
+                        .tint(.primary)
                     }
-                    .withRoutes()
+                    ToolbarItem(placement: .topBarTrailing) { GameChips() }
+                }
+                .withRoutes()
             }
 
-            if menuOpen {
-                Color.black.opacity(0.35)
-                    .ignoresSafeArea()
-                    .onTapGesture { withAnimation(.easeOut(duration: 0.25)) { menuOpen = false } }
-                    .transition(.opacity)
-                    .zIndex(1)
-                SideMenu { section in
-                    store.open(section)
-                    withAnimation(.easeOut(duration: 0.25)) { menuOpen = false }
-                }
-                .transition(.move(edge: .leading))
-                .zIndex(2)
+            // Escurece o fundo conforme o menu abre
+            Color.black
+                .opacity(0.35 * progress)
+                .ignoresSafeArea()
+                .allowsHitTesting(progress > 0)
+                .onTapGesture { setMenu(false) }
+                .zIndex(1)
+
+            SideMenu { section in
+                withAnimation(.snappy(duration: 0.35)) { store.open(section) }
+                setMenu(false)
             }
+            .offset(x: (progress - 1) * (menuWidth + 20))
+            .shadow(color: .black.opacity(0.2 * progress), radius: 12)
+            .gesture(
+                DragGesture(minimumDistance: 10)
+                    .onChanged { v in if menuOpen { drag = min(v.translation.width, 0) } }
+                    .onEnded { v in
+                        let close = v.translation.width < -80 || v.predictedEndTranslation.width < -200
+                        withAnimation(.spring(duration: 0.3)) {
+                            menuOpen = !close
+                            drag = 0
+                        }
+                    }
+            )
+            .allowsHitTesting(progress > 0)
+            .zIndex(2)
+
+            // Faixa na borda esquerda: arraste da esquerda para a direita abre o menu
+            if !menuOpen && store.path.isEmpty {
+                Color.clear
+                    .frame(width: 22)
+                    .frame(maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                    .padding(.top, 110)
+                    .gesture(
+                        DragGesture(minimumDistance: 10)
+                            .onChanged { v in drag = min(max(v.translation.width, 0), menuWidth) }
+                            .onEnded { v in
+                                let open = v.translation.width > 90 || v.predictedEndTranslation.width > 200
+                                withAnimation(.spring(duration: 0.3)) {
+                                    menuOpen = open
+                                    drag = 0
+                                }
+                            }
+                    )
+                    .zIndex(3)
+            }
+        }
+    }
+
+    private func setMenu(_ open: Bool) {
+        withAnimation(.spring(duration: 0.3)) {
+            menuOpen = open
+            drag = 0
         }
     }
 
@@ -190,6 +246,9 @@ struct PokedexListView: View {
                             PokemonCard(item: item)
                                 .contentShape(Rectangle())
                                 .onTapGesture { store.path.append(Route.pokemon(item.id)) }
+                                .scrollTransition { content, phase in
+                                    content.opacity(phase.isIdentity ? 1 : 0.5).scaleEffect(phase.isIdentity ? 1 : 0.94)
+                                }
                         }
                     }
                     .padding(.horizontal)

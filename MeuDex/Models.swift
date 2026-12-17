@@ -203,6 +203,7 @@ struct Ability: Codable {
 struct TypeInfo: Codable {
     let name: String
     let pokemon: [TypePokemon]
+    let moves: [NamedResource]
 }
 
 struct TypePokemon: Codable, Hashable {
@@ -316,4 +317,15 @@ struct EvolutionChainRef: Codable {
 
 struct URLList: Codable {
     let results: [URLResource]
+}
+
+/// Usado para /move-damage-class/{nome} e /generation/{n}
+struct MovesHolder: Codable {
+    let name: String
+    let moves: [NamedResource]
+}
+
+struct ItemPocket: Codable {
+    let name: String
+    let categories: [NamedResource]
 }

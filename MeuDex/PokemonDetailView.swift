@@ -25,6 +25,8 @@ struct PokemonDetailView: View {
     @State private var tab: DetailTab = .info
     @State private var showShiny = false
     @State private var fullscreen: GalleryImage?
+    @State private var forward = true
+    @Namespace private var tabNamespace
 
     init(pokemonId: Int) {
         _pokemonId = State(initialValue: pokemonId)
@@ -64,6 +66,8 @@ struct PokemonDetailView: View {
                             LoadingView()
                         }
                     }
+                    .id("\(pokemonId)-\(tab.rawValue)-\(pokemon?.id == pokemonId)")
+                    .transition(.opacity.combined(with: .offset(y: 24)))
                     .padding(.horizontal)
                 }
                 .padding(.bottom, 110)
@@ -76,8 +80,8 @@ struct PokemonDetailView: View {
                 .ignoresSafeArea()
             )
 
-            BottomNav(pokemonId: pokemonId) { newId in
-                withAnimation(.easeInOut(duration: 0.2)) { pokemonId = newId }
+            BottomNav(pokemonId: pokemonId) { newId, isForward in
+                go(to: newId, forward: isForward)
             }
         }
         .navigationBarTitleDisplayMode(.inline)
@@ -89,15 +93,36 @@ struct PokemonDetailView: View {
         }
     }
 
+    /// Troca para outro Pokémon com animação deslizando na direção certa
+    private func go(to newId: Int, forward isForward: Bool) {
+        forward = isForward
+        withAnimation(.spring(duration: 0.4, bounce: 0.2)) { pokemonId = newId }
+    }
+
+    private var swipe: some Gesture {
+        DragGesture(minimumDistance: 30)
+            .onEnded { v in
+                guard abs(v.translation.width) > abs(v.translation.height), abs(v.translation.width) > 60 else { return }
+                let n = store.neighbors(of: pokemonId)
+                if v.translation.width < 0, let next = n.next {
+                    go(to: next.id, forward: true)
+                } else if v.translation.width > 0, let prev = n.prev {
+                    go(to: prev.id, forward: false)
+                }
+            }
+    }
+
     private func load() async {
         errorMessage = nil
         do {
             let speciesId = entry?.speciesId ?? pokemonId
             if species?.id != speciesId {
-                species = try await API.shared.species(speciesId)
+                let s = try await API.shared.species(speciesId)
+                withAnimation(.easeOut(duration: 0.25)) { species = s }
             }
             if pokemon?.id != pokemonId {
-                pokemon = try await API.shared.pokemon(pokemonId)
+                let p = try await API.shared.pokemon(pokemonId)
+                withAnimation(.easeOut(duration: 0.3)) { pokemon = p }
             }
         } catch {
             errorMessage = "Não foi possível carregar este Pokémon."
@@ -116,6 +141,14 @@ struct PokemonDetailView: View {
                 RemoteImage(url: Sprites.artwork(pokemonId, shiny: showShiny))
                     .frame(width: 240, height: 240)
                     .padding(.top, 6)
+                    .id("\(pokemonId)-\(showShiny)")
+                    .transition(.asymmetric(
+                        insertion: .move(edge: forward ? .trailing : .leading)
+                            .combined(with: .opacity)
+                            .combined(with: .scale(scale: 0.7)),
+                        removal: .move(edge: forward ? .leading : .trailing)
+                            .combined(with: .opacity)
+                    ))
                     .onTapGesture {
                         fullscreen = GalleryImage(title: "Arte oficial", url: Sprites.artwork(pokemonId, shiny: showShiny))
                     }
@@ -123,6 +156,8 @@ struct PokemonDetailView: View {
             .frame(maxWidth: .infinity)
             .frame(height: 260, alignment: .top)
             .clipped()
+            .contentShape(Rectangle())
+            .gesture(swipe)
 
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Text(numberText)
@@ -133,6 +168,8 @@ struct PokemonDetailView: View {
                     .multilineTextAlignment(.center)
             }
             .padding(.horizontal)
+            .id("name-\(pokemonId)")
+            .transition(.opacity.combined(with: .offset(x: forward ? 40 : -40)))
 
             HStack(spacing: 6) {
                 if let species, let genus = Lang.pick(species.genera, language: \.language.name, value: \.genus) {
@@ -155,7 +192,7 @@ struct PokemonDetailView: View {
                 store.toggle(\.caught, pokemonId)
             }
             actionButton("sparkles", active: showShiny, color: .orange) {
-                showShiny.toggle()
+                withAnimation(.spring(duration: 0.35)) { showShiny.toggle() }
             }
             actionButton(store.favorites.contains(pokemonId) ? "heart.fill" : "heart",
                          active: store.favorites.contains(pokemonId), color: .pink) {
@@ -174,6 +211,9 @@ struct PokemonDetailView: View {
             Image(systemName: icon)
                 .font(.title3)
                 .foregroundStyle(active ? color : Color.secondary)
+                .symbolEffect(.bounce, value: active)
+                .scaleEffect(active ? 1.1 : 1)
+                .animation(.spring(duration: 0.3, bounce: 0.5), value: active)
                 .frame(width: 36, height: 36)
         }
     }
@@ -182,15 +222,20 @@ struct PokemonDetailView: View {
         HStack(spacing: 0) {
             ForEach(DetailTab.allCases) { t in
                 Button {
-                    withAnimation(.easeInOut(duration: 0.15)) { tab = t }
+                    withAnimation(.spring(duration: 0.35, bounce: 0.25)) { tab = t }
                 } label: {
                     VStack(spacing: 6) {
                         Text(t.rawValue)
                             .font(.subheadline)
                             .foregroundStyle(tab == t ? Color.primary : Color.secondary)
-                        Capsule()
-                            .fill(tab == t ? main : .clear)
-                            .frame(width: 50, height: 3)
+                        ZStack {
+                            if tab == t {
+                                Capsule()
+                                    .fill(main)
+                                    .matchedGeometryEffect(id: "underline", in: tabNamespace)
+                            }
+                        }
+                        .frame(width: 50, height: 3)
                     }
                     .frame(maxWidth: .infinity)
                 }
@@ -205,7 +250,7 @@ struct PokemonDetailView: View {
 struct BottomNav: View {
     @EnvironmentObject private var store: DexStore
     let pokemonId: Int
-    let go: (Int) -> Void
+    let go: (Int, Bool) -> Void
 
     var body: some View {
         let n = store.neighbors(of: pokemonId)
@@ -228,7 +273,7 @@ struct BottomNav: View {
     private func side(_ entry: DexEntry?, leading: Bool) -> some View {
         if let entry {
             let color = store.types(entry.id).first.map(PokeType.color) ?? .gray
-            Button { go(entry.id) } label: {
+            Button { go(entry.id, !leading) } label: {
                 HStack(spacing: 6) {
                     if leading { Image(systemName: "chevron.left").font(.caption.bold()) }
                     if !leading {
