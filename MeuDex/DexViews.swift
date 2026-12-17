@@ -918,8 +918,10 @@ struct TeamDetailView: View {
                     }
                 }
                 if !team.members.isEmpty {
-                    Section("Fraquezas da equipe") {
+                    Section {
                         TeamCoverage(members: team.members)
+                            .listRowInsets(EdgeInsets())
+                            .listRowBackground(Color.clear)
                     }
                 }
             }
@@ -933,31 +935,129 @@ struct TeamDetailView: View {
     }
 }
 
+/// Cobertura defensiva da equipe com Índice de Defesa (ID):
+/// ID = membros que resistem ao tipo − membros fracos ao tipo
 struct TeamCoverage: View {
     let members: [Int]
     @EnvironmentObject private var store: DexStore
+    @AppStorage("showDefenseIndex") private var showIndex = false
+
+    private struct Row: Identifiable {
+        let type: String
+        let weak: Int
+        let resist: Int
+        var index: Int { resist - weak }
+        var id: String { type }
+    }
+
+    private var rows: [Row] {
+        PokeType.all.map { atk in
+            let values = members.map { PokeType.multiplier(attack: atk, defense: store.types($0)) }
+            return Row(
+                type: atk,
+                weak: values.filter { $0 > 1 }.count,
+                resist: values.filter { $0 < 1 }.count
+            )
+        }
+    }
 
     var body: some View {
-        VStack(spacing: 6) {
-            HStack {
-                Text("Tipo de ataque").frame(maxWidth: .infinity, alignment: .leading)
-                Text("Fracos").frame(width: 50)
-                Text("Resistem").frame(width: 60)
-            }
-            .font(.caption.bold())
-            .foregroundStyle(.secondary)
-            ForEach(PokeType.all, id: \.self) { atk in
-                let values = members.map { PokeType.multiplier(attack: atk, defense: store.types($0)) }
-                let weak = values.filter { $0 > 1 }.count
-                let resist = values.filter { $0 < 1 }.count
-                HStack {
-                    TypeBadge(type: atk, small: true).frame(maxWidth: .infinity, alignment: .leading)
-                    Text("\(weak)").frame(width: 50).foregroundStyle(weak >= 3 ? Color.red : Color.primary)
-                    Text("\(resist)").frame(width: 60).foregroundStyle(resist > 0 ? Color.green : Color.secondary)
+        let all = rows
+        let resistant = sorted(all.filter { $0.index > 0 }, descending: true)
+        let weak = sorted(all.filter { $0.index < 0 }, descending: false)
+        let balanced = sorted(all.filter { $0.index == 0 }, descending: false)
+
+        VStack(alignment: .leading, spacing: 18) {
+            Text("O Índice de Defesa (ID) indica o quanto sua equipe resiste (ou é fraca) a um tipo específico. Quanto maior o valor positivo, maior a resistência da equipe.")
+                .font(.subheadline)
+
+            Toggle("Mostrar Índice de Defesa", isOn: $showIndex.animation())
+                .tint(.red)
+
+            group("Resistente contra:", "Índice de Defesa > 0", resistant)
+            group("Fraco contra:", "Índice de Defesa < 0", weak)
+            group("Equilibrado contra:", "Índice de Defesa = 0", balanced)
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 30)
+        .padding(.bottom, 24)
+        .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 28))
+        .overlay(alignment: .top) {
+            Text("Cobertura defensiva")
+                .font(.headline)
+                .foregroundStyle(.teal)
+                .padding(.horizontal, 22)
+                .padding(.vertical, 6)
+                .background(Color(.systemBackground), in: Capsule())
+                .overlay(Capsule().stroke(Color.teal, lineWidth: 1.5))
+                .offset(y: -16)
+        }
+        .padding(.top, 18)
+    }
+
+    private func sorted(_ list: [Row], descending: Bool) -> [Row] {
+        list.sorted { (a: Row, b: Row) -> Bool in
+            if a.index != b.index { return descending ? a.index > b.index : a.index < b.index }
+            return PokeType.name(a.type) < PokeType.name(b.type)
+        }
+    }
+
+    @ViewBuilder
+    private func group(_ title: String, _ subtitle: String, _ list: [Row]) -> some View {
+        if !list.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.headline).foregroundStyle(.secondary)
+                    Text(subtitle).font(.caption).foregroundStyle(.tertiary)
                 }
-                .font(.subheadline.monospacedDigit())
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), spacing: 10) {
+                    ForEach(list) { row in
+                        VStack(spacing: 4) {
+                            TypePillLarge(type: row.type)
+                            if showIndex {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "arrowtriangle.down.fill").font(.system(size: 7)).foregroundStyle(.red)
+                                    Text("\(row.weak)").foregroundStyle(.red)
+                                    Image(systemName: "arrowtriangle.up.fill").font(.system(size: 7)).foregroundStyle(.green)
+                                    Text("\(row.resist)").foregroundStyle(.green)
+                                    Spacer()
+                                    Text("ID").font(.caption2).foregroundStyle(.secondary)
+                                    Text("\(row.index)").bold()
+                                }
+                                .font(.caption.monospacedDigit())
+                                .padding(.horizontal, 8)
+                            }
+                        }
+                    }
+                }
             }
         }
+    }
+}
+
+/// Cápsula de tipo grande (ícone em círculo branco + nome)
+struct TypePillLarge: View {
+    let type: String
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: PokeType.icon(type))
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(PokeType.color(type))
+                .frame(width: 22, height: 22)
+                .background(.white, in: Circle())
+            Text(PokeType.name(type))
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+            Spacer(minLength: 0)
+        }
+        .padding(.leading, 6)
+        .padding(.trailing, 8)
+        .frame(height: 34)
+        .frame(maxWidth: .infinity)
+        .background(PokeType.color(type), in: Capsule())
     }
 }
 
