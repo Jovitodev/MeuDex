@@ -1,0 +1,52 @@
+name: Build IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Instalar XcodeGen
+        run: brew install xcodegen
+
+      - name: Gerar projeto Xcode
+        run: xcodegen generate
+
+      - name: Compilar (sem assinatura)
+        run: |
+          set -o pipefail
+          xcodebuild -project MeuDex.xcodeproj -scheme MeuDex \
+            -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build | tee build.log | grep -E "error:|warning: |BUILD" || true
+          test -d build/Build/Products/Release-iphoneos/MeuDex.app
+
+      - name: Empacotar IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/MeuDex.app Payload/
+          zip -qry MeuDex.ipa Payload
+          ls -lh MeuDex.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MeuDex-ipa
+          path: MeuDex.ipa
+
+      - name: Publicar na aba Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "build-${{ github.run_number }}" MeuDex.ipa \
+            --title "MeuDex build ${{ github.run_number }}" \
+            --notes "IPA sem assinatura. Instale com Sideloadly ou AltStore."
