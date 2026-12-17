@@ -923,6 +923,11 @@ struct TeamDetailView: View {
                             .listRowInsets(EdgeInsets())
                             .listRowBackground(Color.clear)
                     }
+                    Section {
+                        TeamOffense(members: team.members)
+                            .listRowInsets(EdgeInsets())
+                            .listRowBackground(Color.clear)
+                    }
                 }
             }
             .navigationTitle(team.name)
@@ -935,75 +940,149 @@ struct TeamDetailView: View {
     }
 }
 
+/// Linha de cobertura: quantos membros contam contra (▾) e a favor (▴) para um tipo
+struct CoverageRow: Identifiable {
+    let type: String
+    let down: Int
+    let up: Int
+    var index: Int { up - down }
+    var id: String { type }
+}
+
 /// Cobertura defensiva da equipe com Índice de Defesa (ID):
 /// ID = membros que resistem ao tipo − membros fracos ao tipo
 struct TeamCoverage: View {
     let members: [Int]
     @EnvironmentObject private var store: DexStore
-    @AppStorage("showDefenseIndex") private var showIndex = false
 
-    private struct Row: Identifiable {
-        let type: String
-        let weak: Int
-        let resist: Int
-        var index: Int { resist - weak }
-        var id: String { type }
-    }
-
-    private var rows: [Row] {
+    private var rows: [CoverageRow] {
         PokeType.all.map { atk in
             let values = members.map { PokeType.multiplier(attack: atk, defense: store.types($0)) }
-            return Row(
+            return CoverageRow(
                 type: atk,
-                weak: values.filter { $0 > 1 }.count,
-                resist: values.filter { $0 < 1 }.count
+                down: values.filter { $0 > 1 }.count,
+                up: values.filter { $0 < 1 }.count
             )
         }
     }
 
     var body: some View {
-        let all = rows
-        let resistant = sorted(all.filter { $0.index > 0 }, descending: true)
-        let weak = sorted(all.filter { $0.index < 0 }, descending: false)
-        let balanced = sorted(all.filter { $0.index == 0 }, descending: false)
+        CoverageCard(
+            title: "Cobertura defensiva",
+            color: .teal,
+            explanation: "O Índice de Defesa (ID) indica o quanto sua equipe resiste (ou é fraca) a um tipo específico. Quanto maior o valor positivo, maior a resistência da equipe.",
+            toggleLabel: "Mostrar Índice de Defesa",
+            storageKey: "showDefenseIndex",
+            indexLabel: "ID",
+            groupTitles: ("Resistente contra:", "Fraco contra:", "Equilibrado contra:"),
+            indexName: "Índice de Defesa",
+            rows: rows
+        )
+    }
+}
+
+/// Cobertura ofensiva com Índice de Ataque (IA), usando os tipos de cada membro (golpes com STAB):
+/// ▴ = membros com um tipo super efetivo contra o tipo; ▾ = membros cujos tipos todos são pouco efetivos
+struct TeamOffense: View {
+    let members: [Int]
+    @EnvironmentObject private var store: DexStore
+
+    private var rows: [CoverageRow] {
+        PokeType.all.map { def in
+            var up = 0
+            var down = 0
+            for id in members {
+                let values = store.types(id).map { PokeType.multiplier(attack: $0, defense: [def]) }
+                guard let best = values.max() else { continue }
+                if best > 1 { up += 1 } else if best < 1 { down += 1 }
+            }
+            return CoverageRow(type: def, down: down, up: up)
+        }
+    }
+
+    var body: some View {
+        CoverageCard(
+            title: "Cobertura ofensiva",
+            color: .orange,
+            explanation: "O Índice de Ataque (IA) indica o quanto sua equipe acerta bem (ou mal) um tipo específico, considerando os ataques do mesmo tipo de cada membro (STAB). Quanto maior o valor positivo, melhor a cobertura.",
+            toggleLabel: "Mostrar Índice de Ataque",
+            storageKey: "showAttackIndex",
+            indexLabel: "IA",
+            groupTitles: ("Super efetivo contra:", "Pouco efetivo contra:", "Neutro contra:"),
+            indexName: "Índice de Ataque",
+            rows: rows
+        )
+    }
+}
+
+struct CoverageCard: View {
+    let title: String
+    let color: Color
+    let explanation: String
+    let toggleLabel: String
+    let storageKey: String
+    let indexLabel: String
+    let groupTitles: (positive: String, negative: String, neutral: String)
+    let indexName: String
+    let rows: [CoverageRow]
+
+    @AppStorage private var showIndex: Bool
+
+    init(title: String, color: Color, explanation: String, toggleLabel: String, storageKey: String,
+         indexLabel: String, groupTitles: (String, String, String), indexName: String, rows: [CoverageRow]) {
+        self.title = title
+        self.color = color
+        self.explanation = explanation
+        self.toggleLabel = toggleLabel
+        self.storageKey = storageKey
+        self.indexLabel = indexLabel
+        self.groupTitles = (positive: groupTitles.0, negative: groupTitles.1, neutral: groupTitles.2)
+        self.indexName = indexName
+        self.rows = rows
+        _showIndex = AppStorage(wrappedValue: false, storageKey)
+    }
+
+    var body: some View {
+        let positive = sorted(rows.filter { $0.index > 0 }, descending: true)
+        let negative = sorted(rows.filter { $0.index < 0 }, descending: false)
+        let neutral = sorted(rows.filter { $0.index == 0 }, descending: false)
 
         VStack(alignment: .leading, spacing: 18) {
-            Text("O Índice de Defesa (ID) indica o quanto sua equipe resiste (ou é fraca) a um tipo específico. Quanto maior o valor positivo, maior a resistência da equipe.")
-                .font(.subheadline)
+            Text(explanation).font(.subheadline)
 
-            Toggle("Mostrar Índice de Defesa", isOn: $showIndex.animation())
+            Toggle(toggleLabel, isOn: $showIndex.animation())
                 .tint(.red)
 
-            group("Resistente contra:", "Índice de Defesa > 0", resistant)
-            group("Fraco contra:", "Índice de Defesa < 0", weak)
-            group("Equilibrado contra:", "Índice de Defesa = 0", balanced)
+            group(groupTitles.positive, "\(indexName) > 0", positive)
+            group(groupTitles.negative, "\(indexName) < 0", negative)
+            group(groupTitles.neutral, "\(indexName) = 0", neutral)
         }
         .padding(.horizontal, 20)
         .padding(.top, 30)
         .padding(.bottom, 24)
         .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 28))
         .overlay(alignment: .top) {
-            Text("Cobertura defensiva")
+            Text(title)
                 .font(.headline)
-                .foregroundStyle(.teal)
+                .foregroundStyle(color)
                 .padding(.horizontal, 22)
                 .padding(.vertical, 6)
                 .background(Color(.systemBackground), in: Capsule())
-                .overlay(Capsule().stroke(Color.teal, lineWidth: 1.5))
+                .overlay(Capsule().stroke(color, lineWidth: 1.5))
                 .offset(y: -16)
         }
         .padding(.top, 18)
     }
 
-    private func sorted(_ list: [Row], descending: Bool) -> [Row] {
-        list.sorted { (a: Row, b: Row) -> Bool in
+    private func sorted(_ list: [CoverageRow], descending: Bool) -> [CoverageRow] {
+        list.sorted { (a: CoverageRow, b: CoverageRow) -> Bool in
             if a.index != b.index { return descending ? a.index > b.index : a.index < b.index }
             return PokeType.name(a.type) < PokeType.name(b.type)
         }
     }
 
     @ViewBuilder
-    private func group(_ title: String, _ subtitle: String, _ list: [Row]) -> some View {
+    private func group(_ title: String, _ subtitle: String, _ list: [CoverageRow]) -> some View {
         if !list.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -1017,11 +1096,11 @@ struct TeamCoverage: View {
                             if showIndex {
                                 HStack(spacing: 3) {
                                     Image(systemName: "arrowtriangle.down.fill").font(.system(size: 7)).foregroundStyle(.red)
-                                    Text("\(row.weak)").foregroundStyle(.red)
+                                    Text("\(row.down)").foregroundStyle(.red)
                                     Image(systemName: "arrowtriangle.up.fill").font(.system(size: 7)).foregroundStyle(.green)
-                                    Text("\(row.resist)").foregroundStyle(.green)
+                                    Text("\(row.up)").foregroundStyle(.green)
                                     Spacer()
-                                    Text("ID").font(.caption2).foregroundStyle(.secondary)
+                                    Text(indexLabel).font(.caption2).foregroundStyle(.secondary)
                                     Text("\(row.index)").bold()
                                 }
                                 .font(.caption.monospacedDigit())

@@ -120,8 +120,8 @@ struct PokemonDetailView: View {
                         fullscreen = GalleryImage(title: "Arte oficial", url: Sprites.artwork(pokemonId, shiny: showShiny))
                     }
             }
-            .frame(height: 260)
             .frame(maxWidth: .infinity)
+            .frame(height: 260, alignment: .top)
             .clipped()
 
             HStack(alignment: .firstTextBaseline, spacing: 10) {
@@ -760,7 +760,20 @@ struct MovesTab: View {
             }
         }
         let base = ["level-up", "machine", "egg", "tutor"]
-        return base + present.subtracting(base).sorted()
+        return base.filter { present.contains($0) } + present.subtracting(base).sorted()
+    }
+
+    /// Escolhe o jogo: o selecionado no app, senão o mais recente que tenha golpes por nível
+    private func defaultVersionGroup() -> String {
+        let groups = versionGroups
+        if groups.contains(where: { $0.name == store.game.id }) { return store.game.id }
+        for g in groups {
+            let hasLevelUp = pokemon.moves.contains { m in
+                m.versionGroupDetails.contains { $0.versionGroup.name == g.name && $0.moveLearnMethod.name == "level-up" }
+            }
+            if hasLevelUp { return g.name }
+        }
+        return groups.first?.name ?? ""
     }
 
     var body: some View {
@@ -846,12 +859,11 @@ struct MovesTab: View {
             .task(id: "\(versionGroup)-\(method)") { await loadDetails(list.map(\.move)) }
         }
         .onAppear {
-            if versionGroup.isEmpty {
-                let preferred = store.game.id
-                versionGroup = versionGroups.contains(where: { $0.name == preferred })
-                    ? preferred
-                    : (versionGroups.first?.name ?? "")
-            }
+            if versionGroup.isEmpty { versionGroup = defaultVersionGroup() }
+            if !methods.contains(method) { method = methods.first ?? "level-up" }
+        }
+        .onChange(of: versionGroup) {
+            if !methods.contains(method) { method = methods.first ?? "level-up" }
         }
     }
 
