@@ -739,18 +739,26 @@ struct MovesTab: View {
     }
 
     private func learned(_ method: String) -> [Learned] {
-        pokemon.moves.flatMap { m in
-            m.versionGroupDetails
-                .filter { $0.versionGroup.name == versionGroup && $0.moveLearnMethod.name == method }
-                .map { Learned(move: m.move.name, level: $0.levelLearnedAt) }
+        var result: [Learned] = []
+        for m in pokemon.moves {
+            for d in m.versionGroupDetails where d.versionGroup.name == versionGroup && d.moveLearnMethod.name == method {
+                result.append(Learned(move: m.move.name, level: d.levelLearnedAt))
+            }
         }
-        .sorted { $0.level == $1.level ? $0.move < $1.move : $0.level < $1.level }
+        result.sort { (a: Learned, b: Learned) -> Bool in
+            if a.level != b.level { return a.level < b.level }
+            return a.move < b.move
+        }
+        return result
     }
 
     private var methods: [String] {
-        let present = Set(pokemon.moves.flatMap { m in
-            m.versionGroupDetails.filter { $0.versionGroup.name == versionGroup }.map(\.moveLearnMethod.name)
-        })
+        var present = Set<String>()
+        for m in pokemon.moves {
+            for d in m.versionGroupDetails where d.versionGroup.name == versionGroup {
+                present.insert(d.moveLearnMethod.name)
+            }
+        }
         let base = ["level-up", "machine", "egg", "tutor"]
         return base + present.subtracting(base).sorted()
     }
