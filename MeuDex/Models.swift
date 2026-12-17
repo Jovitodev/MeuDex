@@ -172,6 +172,7 @@ struct Move: Codable {
     let names: [LocalizedName]
     let effectEntries: [EffectEntry]
     let flavorTextEntries: [MoveFlavorText]
+    let learnedByPokemon: [NamedResource]
 }
 
 struct EffectEntry: Codable, Hashable {
@@ -194,6 +195,7 @@ struct Ability: Codable {
     let names: [LocalizedName]
     let effectEntries: [EffectEntry]
     let flavorTextEntries: [MoveFlavorText]
+    let pokemon: [AbilityPokemon]
 }
 
 // MARK: - Tipos
@@ -243,4 +245,75 @@ extension String {
             .replacingOccurrences(of: "\n", with: " ")
             .replacingOccurrences(of: "  ", with: " ")
     }
+}
+
+struct AbilityPokemon: Codable, Hashable {
+    let isHidden: Bool
+    let pokemon: NamedResource
+}
+
+// MARK: - Itens
+
+struct Item: Codable {
+    let id: Int
+    let name: String
+    let cost: Int?
+    let names: [LocalizedName]
+    let category: NamedResource
+    let effectEntries: [EffectEntry]
+    let flavorTextEntries: [ItemFlavorText]
+}
+
+struct ItemFlavorText: Codable, Hashable {
+    let text: String
+    let language: NamedResource
+}
+
+struct ItemCategory: Codable {
+    let name: String
+    let items: [NamedResource]
+}
+
+// MARK: - Pokédex regional
+
+struct PokedexInfo: Codable {
+    let name: String
+    let pokemonEntries: [PokedexEntry]
+}
+
+struct PokedexEntry: Codable, Hashable {
+    let entryNumber: Int
+    let pokemonSpecies: NamedResource
+}
+
+// MARK: - Regiões e locais
+
+struct Region: Codable {
+    let name: String
+    let locations: [NamedResource]
+}
+
+struct Location: Codable {
+    let name: String
+    let names: [LocalizedName]
+    let areas: [NamedResource]
+}
+
+struct LocationArea: Codable {
+    let name: String
+    let pokemonEncounters: [AreaEncounter]
+}
+
+struct AreaEncounter: Codable, Hashable {
+    let pokemon: NamedResource
+    let versionDetails: [EncounterVersion]
+}
+
+struct EvolutionChainRef: Codable {
+    let id: Int
+    let chain: ChainLink
+}
+
+struct URLList: Codable {
+    let results: [URLResource]
 }

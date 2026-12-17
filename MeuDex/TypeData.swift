@@ -127,3 +127,58 @@ enum Labels {
         String(format: "#%04d", id)
     }
 }
+
+extension PokeType {
+    /// Ícone (SF Symbol) de cada tipo
+    static func icon(_ type: String) -> String {
+        [
+            "normal": "circle.circle.fill", "fire": "flame.fill", "water": "drop.fill",
+            "electric": "bolt.fill", "grass": "leaf.fill", "ice": "snowflake",
+            "fighting": "figure.boxing", "poison": "flask.fill", "ground": "mountain.2.fill",
+            "flying": "wind", "psychic": "eye.fill", "bug": "ladybug.fill",
+            "rock": "circle.hexagongrid.fill", "ghost": "theatermasks.fill", "dragon": "lizard.fill",
+            "dark": "moon.fill", "steel": "shield.fill", "fairy": "sparkles",
+        ][type] ?? "questionmark.circle"
+    }
+
+    /// Versão clara (pastel) da cor do tipo
+    static func pastel(_ type: String?, amount: Double = 0.25) -> Color {
+        guard let type else { return Color(.systemGray6) }
+        return color(type).opacity(amount)
+    }
+}
+
+struct Nature: Identifiable, Hashable {
+    let id: String
+    let name: String
+    let up: String?
+    let down: String?
+
+    static let all: [Nature] = [
+        Nature(id: "hardy", name: "Resistente", up: nil, down: nil),
+        Nature(id: "lonely", name: "Solitário", up: "attack", down: "defense"),
+        Nature(id: "brave", name: "Corajoso", up: "attack", down: "speed"),
+        Nature(id: "adamant", name: "Firme", up: "attack", down: "special-attack"),
+        Nature(id: "naughty", name: "Malcriado", up: "attack", down: "special-defense"),
+        Nature(id: "bold", name: "Ousado", up: "defense", down: "attack"),
+        Nature(id: "docile", name: "Dócil", up: nil, down: nil),
+        Nature(id: "relaxed", name: "Relaxado", up: "defense", down: "speed"),
+        Nature(id: "impish", name: "Travesso", up: "defense", down: "special-attack"),
+        Nature(id: "lax", name: "Negligente", up: "defense", down: "special-defense"),
+        Nature(id: "timid", name: "Tímido", up: "speed", down: "attack"),
+        Nature(id: "hasty", name: "Apressado", up: "speed", down: "defense"),
+        Nature(id: "serious", name: "Sério", up: nil, down: nil),
+        Nature(id: "jolly", name: "Alegre", up: "speed", down: "special-attack"),
+        Nature(id: "naive", name: "Ingênuo", up: "speed", down: "special-defense"),
+        Nature(id: "modest", name: "Modesto", up: "special-attack", down: "attack"),
+        Nature(id: "mild", name: "Ameno", up: "special-attack", down: "defense"),
+        Nature(id: "quiet", name: "Quieto", up: "special-attack", down: "speed"),
+        Nature(id: "bashful", name: "Acanhado", up: nil, down: nil),
+        Nature(id: "rash", name: "Imprudente", up: "special-attack", down: "special-defense"),
+        Nature(id: "calm", name: "Calmo", up: "special-defense", down: "attack"),
+        Nature(id: "gentle", name: "Gentil", up: "special-defense", down: "defense"),
+        Nature(id: "sassy", name: "Atrevido", up: "special-defense", down: "speed"),
+        Nature(id: "careful", name: "Cauteloso", up: "special-defense", down: "special-attack"),
+        Nature(id: "quirky", name: "Peculiar", up: nil, down: nil),
+    ]
+}

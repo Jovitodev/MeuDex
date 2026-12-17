@@ -13,131 +13,316 @@ struct MeuDexApp: App {
     }
 }
 
+// MARK: - Raiz com menu lateral
+
 struct RootView: View {
+    @EnvironmentObject private var store: DexStore
+    @State private var menuOpen = false
+
     var body: some View {
-        TabView {
-            NavigationStack { PokedexView().withRoutes() }
-                .tabItem { Label("Pokédex", systemImage: "list.bullet.rectangle") }
-            NavigationStack { FavoritesView().withRoutes() }
-                .tabItem { Label("Favoritos", systemImage: "star") }
-            NavigationStack { TypesView().withRoutes() }
-                .tabItem { Label("Tipos", systemImage: "circle.hexagongrid") }
-            NavigationStack { MovesView().withRoutes() }
-                .tabItem { Label("Golpes", systemImage: "bolt") }
+        ZStack(alignment: .leading) {
+            NavigationStack(path: $store.path) {
+                sectionView
+                    .navigationTitle(store.section == .pokedex ? "Pokédex" : store.section.title)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button {
+                                withAnimation(.easeOut(duration: 0.25)) { menuOpen = true }
+                            } label: {
+                                Image(systemName: "line.3.horizontal")
+                            }
+                            .tint(.primary)
+                        }
+                        ToolbarItem(placement: .topBarTrailing) { GameChips() }
+                    }
+                    .withRoutes()
+            }
+
+            if menuOpen {
+                Color.black.opacity(0.35)
+                    .ignoresSafeArea()
+                    .onTapGesture { withAnimation(.easeOut(duration: 0.25)) { menuOpen = false } }
+                    .transition(.opacity)
+                    .zIndex(1)
+                SideMenu { section in
+                    store.open(section)
+                    withAnimation(.easeOut(duration: 0.25)) { menuOpen = false }
+                }
+                .transition(.move(edge: .leading))
+                .zIndex(2)
+            }
         }
+    }
+
+    @ViewBuilder
+    private var sectionView: some View {
+        switch store.section {
+        case .pokedex: PokedexListView()
+        case .shiny: ShinyDexView()
+        case .moves: MovesDexView()
+        case .abilities: AbilitiesDexView()
+        case .items: ItemsDexView()
+        case .types: TypesDexView()
+        case .evolution: EvolutionDexView()
+        case .natures: NaturesDexView()
+        case .locations: LocationsDexView()
+        case .caught: CaughtListView()
+        case .teams: TeamsView()
+        }
+    }
+}
+
+struct SideMenu: View {
+    @EnvironmentObject private var store: DexStore
+    let select: (DexSection) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 0) {
+                Text("Meu").foregroundStyle(.primary)
+                Text("Dex").foregroundStyle(Color.accentColor)
+            }
+            .font(.system(size: 44, weight: .heavy, design: .rounded))
+            .padding(.horizontal, 24)
+            .padding(.top, 24)
+            .padding(.bottom, 16)
+
+            ScrollView {
+                VStack(spacing: 4) {
+                    ForEach(DexSection.allCases) { section in
+                        Button { select(section) } label: {
+                            HStack(spacing: 14) {
+                                Image(systemName: section.icon)
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(section.color)
+                                    .frame(width: 34, height: 34)
+                                    .background(section.color.opacity(0.15), in: Circle())
+                                Text(section.title)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.primary)
+                                Spacer()
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(
+                                store.section == section ? section.color.opacity(0.15) : .clear,
+                                in: Capsule()
+                            )
+                        }
+                    }
+                }
+                .padding(.horizontal, 12)
+            }
+
+            Divider()
+            HStack {
+                Image(systemName: "checkmark.seal.fill").foregroundStyle(.green)
+                Text("\(store.caught.count) capturados")
+                Spacer()
+                Image(systemName: "sparkles").foregroundStyle(.yellow)
+                Text("\(store.shinyCaught.count)")
+            }
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .padding(20)
+        }
+        .frame(width: 300)
+        .frame(maxHeight: .infinity)
+        .background(Color(.systemBackground))
+        .clipShape(UnevenRoundedRectangle(bottomTrailingRadius: 28, topTrailingRadius: 28))
+        .ignoresSafeArea(edges: .bottom)
     }
 }
 
 // MARK: - Pokédex
 
-struct PokedexView: View {
+struct PokedexListView: View {
     @EnvironmentObject private var store: DexStore
-    @State private var search = ""
-    @State private var typeFilter: String?
-    @State private var generation: Generation?
-
-    private var filtered: [DexEntry] {
-        let query = search.trimmingCharacters(in: .whitespaces).lowercased()
-        return store.entries.filter { e in
-            if let generation, !generation.range.contains(e.id) { return false }
-            if let typeFilter, !(store.typesById[e.id] ?? []).contains(typeFilter) { return false }
-            if query.isEmpty { return true }
-            if let n = Int(query.trimmingCharacters(in: CharacterSet(charactersIn: "#"))) { return e.id == n }
-            return e.name.contains(query) || e.displayName.lowercased().contains(query)
-        }
-    }
+    @State private var showSearch = false
+    @FocusState private var searchFocused: Bool
 
     var body: some View {
-        Group {
-            if store.entries.isEmpty {
+        let items = store.items
+        VStack(spacing: 0) {
+            FilterBar(showSearch: $showSearch)
+
+            if showSearch {
+                HStack {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("Nome ou número", text: $store.search)
+                        .focused($searchFocused)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    if !store.search.isEmpty {
+                        Button { store.search = "" } label: {
+                            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .padding(10)
+                .background(Color(.systemGray6), in: RoundedRectangle(cornerRadius: 12))
+                .padding(.horizontal)
+                .padding(.bottom, 8)
+                .onAppear { searchFocused = true }
+            }
+
+            if store.all.isEmpty {
                 if let message = store.errorMessage {
                     ErrorView(message: message) { Task { await store.load() } }
                 } else {
                     LoadingView()
                 }
+                Spacer()
+            } else if store.regionalLoading && store.regional.isEmpty && !store.game.isNational {
+                LoadingView()
+                Spacer()
+            } else if items.isEmpty {
+                ContentUnavailableView(
+                    "Nada encontrado",
+                    systemImage: "magnifyingglass",
+                    description: Text("Tente outro nome ou limpe os filtros.")
+                )
             } else {
-                List(filtered) { entry in
-                    NavigationLink(value: Route.pokemon(entry.id)) {
-                        PokemonRow(
-                            entry: entry,
-                            types: store.typesById[entry.id] ?? [],
-                            isFavorite: store.favorites.contains(entry.id)
-                        )
+                ScrollView {
+                    LazyVStack(spacing: 10) {
+                        ForEach(items) { item in
+                            PokemonCard(item: item)
+                                .contentShape(Rectangle())
+                                .onTapGesture { store.path.append(Route.pokemon(item.id)) }
+                        }
                     }
+                    .padding(.horizontal)
+                    .padding(.top, 4)
+                    .padding(.bottom, 100)
                 }
-                .listStyle(.plain)
-                .overlay {
-                    if filtered.isEmpty {
-                        ContentUnavailableView.search(text: search)
-                    }
-                }
+                .scrollDismissesKeyboard(.immediately)
             }
         }
-        .navigationTitle("Pokédex")
-        .searchable(text: $search, prompt: "Nome ou número")
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Picker("Geração", selection: $generation) {
-                        Text("Todas as gerações").tag(Generation?.none)
-                        ForEach(Generation.allCases) { g in
-                            Text(g.title).tag(Generation?.some(g))
-                        }
+        .overlay(alignment: .bottomTrailing) {
+            HStack(spacing: 12) {
+                HStack(spacing: 18) {
+                    Button { store.onlyCaught.toggle() } label: {
+                        Image(systemName: store.onlyCaught ? "checkmark.circle.fill" : "checkmark.circle")
                     }
-                    Picker("Tipo", selection: $typeFilter) {
-                        Text("Todos os tipos").tag(String?.none)
-                        ForEach(PokeType.all, id: \.self) { t in
-                            Text(PokeType.name(t)).tag(String?.some(t))
-                        }
+                    Button { store.onlyFavorites.toggle() } label: {
+                        Image(systemName: store.onlyFavorites ? "heart.fill" : "heart")
                     }
-                    if generation != nil || typeFilter != nil {
-                        Button("Limpar filtros", role: .destructive) {
-                            generation = nil
-                            typeFilter = nil
-                        }
-                    }
+                }
+                .font(.title3)
+                .padding(.horizontal, 18)
+                .frame(height: 50)
+                .background(.regularMaterial, in: Capsule())
+                .shadow(color: .black.opacity(0.15), radius: 6, y: 2)
+
+                Button {
+                    withAnimation { showSearch.toggle() }
+                    if !showSearch { store.search = "" }
                 } label: {
-                    Image(systemName: generation == nil && typeFilter == nil
-                          ? "line.3.horizontal.decrease.circle"
-                          : "line.3.horizontal.decrease.circle.fill")
+                    Image(systemName: showSearch ? "xmark" : "magnifyingglass")
+                        .font(.title3)
+                        .frame(width: 54, height: 54)
+                        .background(.regularMaterial, in: Circle())
+                        .shadow(color: .black.opacity(0.15), radius: 6, y: 2)
                 }
             }
+            .tint(.primary)
+            .padding(.trailing, 18)
+            .padding(.bottom, 12)
         }
     }
 }
 
-// MARK: - Favoritos
-
-struct FavoritesView: View {
+struct FilterBar: View {
     @EnvironmentObject private var store: DexStore
-
-    private var favorites: [DexEntry] {
-        store.favorites.sorted().compactMap { store.entry($0) }
-    }
+    @Binding var showSearch: Bool
 
     var body: some View {
-        Group {
-            if favorites.isEmpty {
-                ContentUnavailableView(
-                    "Nenhum favorito",
-                    systemImage: "star",
-                    description: Text("Toque na estrela na ficha de um Pokémon para salvá-lo aqui.")
-                )
-            } else {
-                List {
-                    ForEach(favorites) { entry in
-                        NavigationLink(value: Route.pokemon(entry.id)) {
-                            PokemonRow(entry: entry, types: store.typesById[entry.id] ?? [])
-                        }
-                    }
-                    .onDelete { offsets in
-                        let ids = offsets.map { favorites[$0].id }
-                        for id in ids { store.favorites.remove(id) }
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                Button { store.clearFilters() } label: {
+                    Chip(active: store.hasActiveFilters) {
+                        Image(systemName: store.hasActiveFilters
+                              ? "line.3.horizontal.decrease.circle.fill"
+                              : "line.3.horizontal.decrease")
                     }
                 }
-                .listStyle(.plain)
+
+                Button { withAnimation { showSearch.toggle() } } label: {
+                    Chip(active: showSearch) { Image(systemName: "magnifyingglass") }
+                }
+
+                Menu {
+                    Picker("Pokédex", selection: $store.game) {
+                        ForEach(Game.all) { g in
+                            Text("\(g.region) · \(g.name)").tag(g)
+                        }
+                    }
+                } label: {
+                    Chip {
+                        HStack(spacing: 4) {
+                            Image(systemName: "globe")
+                            Text(store.game.region)
+                            Image(systemName: "chevron.down").font(.caption2)
+                        }
+                    }
+                }
+
+                Menu {
+                    Picker("Ordenar", selection: $store.sort) {
+                        ForEach(SortMode.allCases) { Text($0.label).tag($0) }
+                    }
+                } label: {
+                    Chip(active: store.sort != .numberAsc) {
+                        HStack(spacing: 4) {
+                            Text(store.sort.chip)
+                            Image(systemName: "chevron.down").font(.caption2)
+                        }
+                    }
+                }
+
+                Menu {
+                    Picker("Tipo", selection: $store.typeFilter) {
+                        Text("Todos os tipos").tag(String?.none)
+                        ForEach(PokeType.all, id: \.self) { t in
+                            Label(PokeType.name(t), systemImage: PokeType.icon(t)).tag(String?.some(t))
+                        }
+                    }
+                } label: {
+                    Chip(active: store.typeFilter != nil) {
+                        HStack(spacing: 4) {
+                            Text(store.typeFilter.map(PokeType.name) ?? "Tipos")
+                            Image(systemName: "chevron.down").font(.caption2)
+                        }
+                    }
+                }
+
+                Menu {
+                    Picker("Geração", selection: $store.generation) {
+                        Text("Todas as gerações").tag(Generation?.none)
+                        ForEach(Generation.allCases) { g in Text(g.title).tag(Generation?.some(g)) }
+                    }
+                } label: {
+                    Chip(active: store.generation != nil) {
+                        HStack(spacing: 4) {
+                            Text(store.generation.map { "Geração \($0.rawValue)" } ?? "Geração")
+                            Image(systemName: "chevron.down").font(.caption2)
+                        }
+                    }
+                }
+
+                Button { store.showForms.toggle() } label: {
+                    Chip(active: store.showForms) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "square.stack.3d.up")
+                            Text("Formas")
+                        }
+                    }
+                }
             }
+            .padding(.horizontal)
+            .padding(.vertical, 8)
         }
-        .navigationTitle("Favoritos")
+        .tint(.primary)
     }
 }

@@ -1,172 +1,386 @@
 import SwiftUI
 
 enum DetailTab: String, CaseIterable, Identifiable {
-    case about = "Sobre"
-    case stats = "Status"
-    case evolution = "Evolução"
-    case moves = "Golpes"
-    case locations = "Locais"
+    case info = "Informações"
+    case moves = "Movimentos"
+    case gallery = "Galeria"
+    case teams = "Equipes"
     var id: String { rawValue }
 }
 
-struct PokemonDetailView: View {
-    let speciesId: Int
+struct GalleryImage: Identifiable, Hashable {
+    let title: String
+    let url: URL?
+    var pixelated = false
+    var id: String { title + (url?.absoluteString ?? "") }
+}
 
+struct PokemonDetailView: View {
     @EnvironmentObject private var store: DexStore
+    @State private var pokemonId: Int
     @State private var species: Species?
     @State private var pokemon: Pokemon?
-    @State private var formId: Int?
-    @State private var tab: DetailTab = .about
-    @State private var shiny = false
     @State private var errorMessage: String?
     @State private var reloadToken = 0
+    @State private var tab: DetailTab = .info
+    @State private var showShiny = false
+    @State private var fullscreen: GalleryImage?
 
-    private var types: [String] { pokemon?.types.sorted { $0.slot < $1.slot }.map(\.type.name) ?? [] }
-    private var mainColor: Color { types.first.map(PokeType.color) ?? .gray }
-    private var title: String {
-        species?.names.localized(fallback: species?.name.pretty ?? "") ?? store.entry(speciesId)?.displayName ?? ""
+    init(pokemonId: Int) {
+        _pokemonId = State(initialValue: pokemonId)
+    }
+
+    private var entry: DexEntry? { store.entry(pokemonId) }
+    private var types: [String] {
+        if let pokemon { return pokemon.types.sorted { $0.slot < $1.slot }.map(\.type.name) }
+        return store.types(pokemonId)
+    }
+    private var main: Color { types.first.map(PokeType.color) ?? .gray }
+    private var numberText: String {
+        Labels.number(entry.map { store.number(for: $0) } ?? pokemonId)
+    }
+    private var displayName: String {
+        entry?.displayName ?? species?.names.localized(fallback: species?.name.pretty ?? "") ?? ""
     }
 
     var body: some View {
-        ScrollView {
-            if let pokemon, let species {
-                VStack(spacing: 16) {
-                    header(pokemon, species)
-                    Picker("Seção", selection: $tab) {
-                        ForEach(DetailTab.allCases) { Text($0.rawValue).tag($0) }
+        ZStack(alignment: .bottom) {
+            ScrollView {
+                VStack(spacing: 14) {
+                    header
+                    actions
+                    tabBar
+                    Group {
+                        if let pokemon, let species, pokemon.id == pokemonId {
+                            switch tab {
+                            case .info: InfoTab(pokemon: pokemon, species: species, color: main)
+                            case .moves: MovesTab(pokemon: pokemon)
+                            case .gallery: GalleryTab(pokemonId: pokemonId) { fullscreen = $0 }
+                            case .teams: TeamsTab(pokemonId: pokemonId)
+                            }
+                        } else if let errorMessage {
+                            ErrorView(message: errorMessage) { reloadToken += 1 }
+                        } else {
+                            LoadingView()
+                        }
                     }
-                    .pickerStyle(.segmented)
-
-                    switch tab {
-                    case .about: AboutSection(pokemon: pokemon, species: species)
-                    case .stats: StatsSection(pokemon: pokemon, color: mainColor)
-                    case .evolution: EvolutionSection(chainURL: species.evolutionChain?.url)
-                    case .moves: MovesSection(pokemon: pokemon)
-                    case .locations: LocationsSection(pokemonId: pokemon.id)
-                    }
+                    .padding(.horizontal)
                 }
-                .padding()
-            } else if let errorMessage {
-                ErrorView(message: errorMessage) { reloadToken += 1 }
-            } else {
-                LoadingView()
+                .padding(.bottom, 110)
             }
-        }
-        .background(
-            LinearGradient(colors: [mainColor.opacity(0.25), .clear], startPoint: .top, endPoint: .center)
+            .background(
+                ZStack {
+                    Color(.systemBackground)
+                    main.opacity(0.18)
+                }
                 .ignoresSafeArea()
-        )
-        .navigationTitle(title)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    store.toggleFavorite(speciesId)
-                } label: {
-                    Image(systemName: store.favorites.contains(speciesId) ? "star.fill" : "star")
-                        .foregroundStyle(.yellow)
-                }
+            )
+
+            BottomNav(pokemonId: pokemonId) { newId in
+                withAnimation(.easeInOut(duration: 0.2)) { pokemonId = newId }
             }
         }
-        .task(id: "\(formId ?? speciesId)-\(reloadToken)") { await load() }
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(.hidden, for: .navigationBar)
+        .toolbar { ToolbarItem(placement: .topBarTrailing) { GameChips() } }
+        .task(id: "\(pokemonId)-\(reloadToken)") { await load() }
+        .fullScreenCover(item: $fullscreen) { image in
+            ImageViewer(image: image, title: "\(numberText) \(displayName)", color: main)
+        }
     }
 
     private func load() async {
         errorMessage = nil
         do {
-            if species == nil { species = try await API.shared.species(speciesId) }
-            let id = formId ?? species?.varieties.first(where: \.isDefault)?.pokemon.id ?? speciesId
-            pokemon = try await API.shared.pokemon(id)
+            let speciesId = entry?.speciesId ?? pokemonId
+            if species?.id != speciesId {
+                species = try await API.shared.species(speciesId)
+            }
+            if pokemon?.id != pokemonId {
+                pokemon = try await API.shared.pokemon(pokemonId)
+            }
         } catch {
             errorMessage = "Não foi possível carregar este Pokémon."
         }
     }
 
-    @ViewBuilder
-    private func header(_ pokemon: Pokemon, _ species: Species) -> some View {
-        VStack(spacing: 8) {
-            ZStack(alignment: .bottomTrailing) {
-                RemoteImage(url: Sprites.artwork(pokemon.id, shiny: shiny))
-                    .frame(height: 220)
-                    .frame(maxWidth: .infinity)
-                Button {
-                    shiny.toggle()
-                } label: {
-                    Label("Shiny", systemImage: shiny ? "sparkles" : "sparkle")
-                        .font(.caption.bold())
-                }
-                .buttonStyle(.bordered)
-                .tint(shiny ? Color.yellow : Color.secondary)
-            }
+    // MARK: Cabeçalho
 
-            Text(Labels.number(species.id))
-                .font(.subheadline.monospacedDigit())
-                .foregroundStyle(.secondary)
-
-            if let genus = Lang.pick(species.genera, language: \.language.name, value: \.genus) {
-                Text(genus).font(.subheadline).foregroundStyle(.secondary)
-            }
-
-            HStack {
-                ForEach(types, id: \.self) { t in
-                    NavigationLink(value: Route.type(t)) { TypeBadge(type: t) }
-                }
-            }
-
-            if species.varieties.count > 1 {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack {
-                        ForEach(species.varieties, id: \.pokemon.name) { v in
-                            let id = v.pokemon.id ?? speciesId
-                            let selected = id == pokemon.id
-                            Button(formLabel(v, species: species)) { formId = id }
-                                .buttonStyle(.bordered)
-                                .tint(selected ? mainColor : Color.secondary)
-                                .font(.caption)
-                        }
+    private var header: some View {
+        VStack(spacing: 4) {
+            ZStack(alignment: .top) {
+                Circle()
+                    .fill(main.opacity(0.28))
+                    .frame(width: 430, height: 430)
+                    .offset(y: -170)
+                RemoteImage(url: Sprites.artwork(pokemonId, shiny: showShiny))
+                    .frame(width: 240, height: 240)
+                    .padding(.top, 6)
+                    .onTapGesture {
+                        fullscreen = GalleryImage(title: "Arte oficial", url: Sprites.artwork(pokemonId, shiny: showShiny))
                     }
+            }
+            .frame(height: 260)
+            .frame(maxWidth: .infinity)
+            .clipped()
+
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text(numberText)
+                    .font(.title2)
+                    .foregroundStyle(.secondary)
+                Text(displayName)
+                    .font(.title.weight(.semibold))
+                    .multilineTextAlignment(.center)
+            }
+            .padding(.horizontal)
+
+            HStack(spacing: 6) {
+                if let species, let genus = Lang.pick(species.genera, language: \.language.name, value: \.genus) {
+                    Text(genus)
+                }
+                if let entry, !entry.isDefault {
+                    Text("•")
+                    Text(entry.name.hasSuffix("-gmax") ? "Forma Gigantamax" : "Forma alternativa")
                 }
             }
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
         }
     }
 
-    private func formLabel(_ v: Variety, species: Species) -> String {
-        if v.isDefault { return "Padrão" }
-        let suffix = v.pokemon.name.replacingOccurrences(of: species.name + "-", with: "")
-        return suffix.pretty
+    private var actions: some View {
+        HStack(spacing: 26) {
+            actionButton(store.caught.contains(pokemonId) ? "checkmark.circle.fill" : "checkmark.circle",
+                         active: store.caught.contains(pokemonId), color: .green) {
+                store.toggle(\.caught, pokemonId)
+            }
+            actionButton("sparkles", active: showShiny, color: .orange) {
+                showShiny.toggle()
+            }
+            actionButton(store.favorites.contains(pokemonId) ? "heart.fill" : "heart",
+                         active: store.favorites.contains(pokemonId), color: .pink) {
+                store.toggle(\.favorites, pokemonId)
+            }
+            actionButton(store.shinyCaught.contains(pokemonId) ? "star.fill" : "star",
+                         active: store.shinyCaught.contains(pokemonId), color: .yellow) {
+                store.toggle(\.shinyCaught, pokemonId)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func actionButton(_ icon: String, active: Bool, color: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.title3)
+                .foregroundStyle(active ? color : Color.secondary)
+                .frame(width: 36, height: 36)
+        }
+    }
+
+    private var tabBar: some View {
+        HStack(spacing: 0) {
+            ForEach(DetailTab.allCases) { t in
+                Button {
+                    withAnimation(.easeInOut(duration: 0.15)) { tab = t }
+                } label: {
+                    VStack(spacing: 6) {
+                        Text(t.rawValue)
+                            .font(.subheadline)
+                            .foregroundStyle(tab == t ? Color.primary : Color.secondary)
+                        Capsule()
+                            .fill(tab == t ? main : .clear)
+                            .frame(width: 50, height: 3)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+            }
+        }
+        .padding(.horizontal)
     }
 }
 
-// MARK: - Sobre
+// MARK: - Barra inferior (anterior / início / próximo)
 
-struct AboutSection: View {
+struct BottomNav: View {
+    @EnvironmentObject private var store: DexStore
+    let pokemonId: Int
+    let go: (Int) -> Void
+
+    var body: some View {
+        let n = store.neighbors(of: pokemonId)
+        HStack(spacing: 10) {
+            side(n.prev, leading: true)
+            Button { store.goHome() } label: {
+                Image(systemName: "house.fill")
+                    .font(.title3)
+                    .frame(width: 52, height: 52)
+                    .background(.regularMaterial, in: Circle())
+            }
+            .tint(.primary)
+            side(n.next, leading: false)
+        }
+        .padding(.horizontal, 12)
+        .padding(.bottom, 6)
+    }
+
+    @ViewBuilder
+    private func side(_ entry: DexEntry?, leading: Bool) -> some View {
+        if let entry {
+            let color = store.types(entry.id).first.map(PokeType.color) ?? .gray
+            Button { go(entry.id) } label: {
+                HStack(spacing: 6) {
+                    if leading { Image(systemName: "chevron.left").font(.caption.bold()) }
+                    if !leading {
+                        RemoteImage(url: Sprites.artwork(entry.id)).frame(width: 40, height: 40)
+                    }
+                    VStack(spacing: 0) {
+                        Text(Labels.number(store.number(for: entry))).font(.system(size: 10).monospacedDigit())
+                        Text(entry.displayName).font(.system(size: 11, weight: .semibold)).lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity)
+                    if leading {
+                        RemoteImage(url: Sprites.artwork(entry.id)).frame(width: 40, height: 40)
+                    }
+                    if !leading { Image(systemName: "chevron.right").font(.caption.bold()) }
+                }
+                .padding(.horizontal, 10)
+                .frame(height: 52)
+                .frame(maxWidth: .infinity)
+                .background(color.opacity(0.35), in: Capsule())
+                .background(.regularMaterial, in: Capsule())
+            }
+            .tint(.primary)
+        } else {
+            Color.clear.frame(maxWidth: .infinity, maxHeight: 52)
+        }
+    }
+}
+
+// MARK: - Aba Informações
+
+struct InfoTab: View {
     let pokemon: Pokemon
     let species: Species
+    let color: Color
 
-    private var flavor: String? {
-        Lang.pick(species.flavorTextEntries, language: \.language.name, value: \.flavorText)?.cleanedFlavor
+    @EnvironmentObject private var store: DexStore
+    @State private var showAllEntries = false
+
+    private var types: [String] { pokemon.types.sorted { $0.slot < $1.slot }.map(\.type.name) }
+
+    /// Entradas da Pokédex para as versões do jogo selecionado (ou as mais recentes)
+    private var entries: [(version: String, color: Color, text: String)] {
+        let flavors = species.flavorTextEntries.filter { Lang.preferred.contains($0.language.name.lowercased()) }
+        var result: [(String, Color, String)] = []
+        if !store.game.isNational {
+            for v in store.game.versions {
+                if let f = flavors.last(where: { $0.version?.name == v.id }) {
+                    result.append(("Pokémon \(v.name)", v.color, f.flavorText.cleanedFlavor))
+                }
+            }
+        }
+        if result.isEmpty {
+            for f in flavors.suffix(2) {
+                result.append(("Pokémon \(f.version?.name.pretty ?? "")", color, f.flavorText.cleanedFlavor))
+            }
+        }
+        return result.map { (version: $0.0, color: $0.1, text: $0.2) }
     }
 
-    private var genderText: String {
-        if species.genderRate < 0 { return "Sem gênero" }
-        let female = Double(species.genderRate) / 8 * 100
-        return String(format: "♂ %.1f%% · ♀ %.1f%%", 100 - female, female)
+    private var weightText: String {
+        let kg = Double(pokemon.weight) / 10
+        return String(format: "%.1f lbs (%.1f kg)", kg * 2.20462, kg).replacingOccurrences(of: ".", with: ",")
     }
 
-    private var defense: [(type: String, value: Double)] {
-        PokeType.defensiveProfile(pokemon.types.map(\.type.name)).filter { $0.value != 1 }
+    private var heightText: String {
+        let m = Double(pokemon.height) / 10
+        let totalInches = Int((m * 39.3701).rounded())
+        return String(format: "%d'%02d\" (%.1f m)", totalInches / 12, totalInches % 12, m)
+            .replacingOccurrences(of: ".", with: ",")
     }
 
     var body: some View {
-        VStack(spacing: 16) {
-            if let flavor {
-                SectionCard(title: "Descrição") { Text(flavor) }
+        VStack(spacing: 14) {
+            SectionCard {
+                HStack(spacing: 8) {
+                    ForEach(types, id: \.self) { t in
+                        NavigationLink(value: Route.type(t)) { TypeBar(type: t) }
+                    }
+                }
+                Label("Tipo", systemImage: "tag").font(.caption).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity)
+
+                if !entries.isEmpty {
+                    HStack(alignment: .top, spacing: 0) {
+                        ForEach(Array(entries.enumerated()), id: \.offset) { i, e in
+                            if i > 0 { Divider() }
+                            VStack(spacing: 6) {
+                                Text(e.version).font(.caption).foregroundStyle(e.color)
+                                Text(e.text).font(.caption).multilineTextAlignment(.center)
+                            }
+                            .padding(8)
+                            .frame(maxWidth: .infinity)
+                        }
+                    }
+                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(.systemGray5)))
+                }
+
+                Button { showAllEntries = true } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "book")
+                        Text("Registros na Pokédex")
+                        Image(systemName: "chevron.up.chevron.down")
+                        Text("Menu")
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity)
+                }
+
+                HStack(spacing: 10) {
+                    ValuePill(value: weightText, caption: "Peso", icon: "scalemass")
+                    ValuePill(value: heightText, caption: "Altura", icon: "ruler")
+                }
             }
 
-            SectionCard(title: "Dados") {
-                InfoRow(label: "Altura", value: String(format: "%.1f m", Double(pokemon.height) / 10))
-                InfoRow(label: "Peso", value: String(format: "%.1f kg", Double(pokemon.weight) / 10))
+            SectionCard(title: "Habilidades") {
+                ForEach(pokemon.abilities.sorted { $0.slot < $1.slot }, id: \.ability.name) { a in
+                    NavigationLink(value: Route.ability(a.ability.name)) {
+                        HStack {
+                            Spacer()
+                            Text(a.ability.name.pretty).font(.subheadline)
+                            Spacer()
+                            Image(systemName: "info.circle")
+                        }
+                        .padding(.horizontal, 14)
+                        .frame(height: 38)
+                        .background(color.opacity(0.3), in: Capsule())
+                    }
+                    .tint(.primary)
+                    if a.isHidden {
+                        Text("Habilidade Oculta").font(.caption).foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity)
+                    }
+                }
+            }
+
+            StatsCard(pokemon: pokemon, color: color)
+
+            SectionCard(title: "Eficácia de tipos") {
+                WeaknessGrid(types: types)
+            }
+
+            EvolutionSection(chainURL: species.evolutionChain?.url)
+
+            LocationsSection(pokemonId: pokemon.id)
+
+            SectionCard(title: "Reprodução e treino") {
                 InfoRow(label: "Gênero", value: genderText)
+                InfoRow(label: "Grupos de ovo", value: species.eggGroups.map(\.name.pretty).joined(separator: ", "))
+                if let hatch = species.hatchCounter {
+                    InfoRow(label: "Passos para chocar", value: "\(hatch * 255)")
+                }
                 InfoRow(label: "Taxa de captura", value: "\(species.captureRate)")
                 if let happiness = species.baseHappiness {
                     InfoRow(label: "Amizade base", value: "\(happiness)")
@@ -174,115 +388,78 @@ struct AboutSection: View {
                 if let exp = pokemon.baseExperience {
                     InfoRow(label: "Experiência base", value: "\(exp)")
                 }
-                if let hatch = species.hatchCounter {
-                    InfoRow(label: "Passos para chocar", value: "\(hatch * 255)")
+                let evs = pokemon.stats.filter { $0.effort > 0 }
+                if !evs.isEmpty {
+                    InfoRow(label: "EVs", value: evs.map { "\($0.effort) \(Labels.stat($0.stat.name))" }.joined(separator: ", "))
                 }
-                InfoRow(label: "Grupos de ovo", value: species.eggGroups.map(\.name.pretty).joined(separator: ", "))
                 if let habitat = species.habitat {
                     InfoRow(label: "Habitat", value: habitat.name.pretty)
                 }
-                InfoRow(label: "Geração", value: species.generation.name.replacingOccurrences(of: "generation-", with: "").uppercased())
                 if species.isLegendary { InfoRow(label: "Categoria", value: "Lendário") }
                 if species.isMythical { InfoRow(label: "Categoria", value: "Mítico") }
                 if species.isBaby { InfoRow(label: "Categoria", value: "Bebê") }
             }
-
-            SectionCard(title: "Habilidades") {
-                ForEach(pokemon.abilities.sorted { $0.slot < $1.slot }, id: \.ability.name) { a in
-                    NavigationLink(value: Route.ability(a.ability.name)) {
-                        HStack {
-                            Text(a.ability.name.pretty)
-                            if a.isHidden {
-                                Text("Oculta").font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
-                        }
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-
-            SectionCard(title: "Dano recebido") {
-                let groups: [(String, Double)] = [("4×", 4), ("2×", 2), ("½×", 0.5), ("¼×", 0.25), ("0×", 0)]
-                ForEach(groups, id: \.0) { group in
-                    let list = defense.filter { $0.value == group.1 }.map(\.type)
-                    if !list.isEmpty {
-                        HStack(alignment: .top) {
-                            Text(group.0).font(.subheadline.bold()).frame(width: 32, alignment: .leading)
-                            FlowLayout(spacing: 4) {
-                                ForEach(list, id: \.self) { TypeBadge(type: $0, small: true) }
-                            }
+        }
+        .sheet(isPresented: $showAllEntries) {
+            NavigationStack {
+                List {
+                    let flavors = species.flavorTextEntries.filter { Lang.preferred.contains($0.language.name.lowercased()) }
+                    ForEach(Array(flavors.enumerated()), id: \.offset) { _, f in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Pokémon \(f.version?.name.pretty ?? "")").font(.caption.bold()).foregroundStyle(color)
+                            Text(f.flavorText.cleanedFlavor).font(.subheadline)
                         }
                     }
                 }
+                .navigationTitle("Registros na Pokédex")
+                .navigationBarTitleDisplayMode(.inline)
             }
+            .presentationDetents([.medium, .large])
         }
+    }
+
+    private var genderText: String {
+        if species.genderRate < 0 { return "Sem gênero" }
+        let female = Double(species.genderRate) / 8 * 100
+        return String(format: "♂ %.1f%% · ♀ %.1f%%", 100 - female, female)
     }
 }
 
-/// Layout simples que quebra linha automaticamente
-struct FlowLayout: Layout {
-    var spacing: CGFloat = 4
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let width = proposal.width ?? .infinity
-        var x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0, maxX: CGFloat = 0
-        for view in subviews {
-            let size = view.sizeThatFits(.unspecified)
-            if x > 0 && x + size.width > width {
-                x = 0
-                y += rowHeight + spacing
-                rowHeight = 0
-            }
-            x += size.width + spacing
-            maxX = max(maxX, x - spacing)
-            rowHeight = max(rowHeight, size.height)
-        }
-        return CGSize(width: maxX, height: y + rowHeight)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var x = bounds.minX, y = bounds.minY, rowHeight: CGFloat = 0
-        for view in subviews {
-            let size = view.sizeThatFits(.unspecified)
-            if x > bounds.minX && x + size.width > bounds.maxX {
-                x = bounds.minX
-                y += rowHeight + spacing
-                rowHeight = 0
-            }
-            view.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
-            x += size.width + spacing
-            rowHeight = max(rowHeight, size.height)
-        }
-    }
-}
-
-// MARK: - Status
-
-struct StatsSection: View {
+struct StatsCard: View {
     let pokemon: Pokemon
     let color: Color
 
     var body: some View {
         SectionCard(title: "Status base") {
+            HStack {
+                Spacer()
+                Text("Mín").frame(width: 40)
+                Text("Máx").frame(width: 40)
+            }
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+
             ForEach(pokemon.stats, id: \.stat.name) { s in
-                HStack {
+                HStack(spacing: 8) {
                     Text(Labels.stat(s.stat.name))
-                        .font(.subheadline)
-                        .frame(width: 90, alignment: .leading)
+                        .font(.caption)
+                        .frame(width: 74, alignment: .leading)
                     Text("\(s.baseStat)")
                         .font(.subheadline.monospacedDigit().bold())
-                        .frame(width: 36, alignment: .trailing)
+                        .frame(width: 32, alignment: .trailing)
                     GeometryReader { geo in
                         ZStack(alignment: .leading) {
-                            Capsule().fill(Color.secondary.opacity(0.2))
+                            Capsule().fill(Color.secondary.opacity(0.15))
                             Capsule().fill(barColor(s.baseStat))
-                                .frame(width: geo.size.width * min(Double(s.baseStat) / 255, 1))
+                                .frame(width: geo.size.width * min(Double(s.baseStat) / 200, 1))
                         }
                     }
                     .frame(height: 8)
+                    let range = statRange(s)
+                    Text("\(range.0)").frame(width: 40)
+                    Text("\(range.1)").frame(width: 40)
                 }
+                .font(.caption.monospacedDigit())
             }
             Divider()
             HStack {
@@ -290,14 +467,19 @@ struct StatsSection: View {
                 Spacer()
                 Text("\(pokemon.stats.reduce(0) { $0 + $1.baseStat })").font(.subheadline.monospacedDigit().bold())
             }
-            let evs = pokemon.stats.filter { $0.effort > 0 }
-            if !evs.isEmpty {
-                InfoRow(
-                    label: "EVs concedidos",
-                    value: evs.map { "\($0.effort) \(Labels.stat($0.stat.name))" }.joined(separator: ", ")
-                )
-            }
+            Text("Mín/Máx no nível 100 (0 IV/EV com natureza negativa até 31 IV/252 EV com natureza positiva)")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
         }
+    }
+
+    private func statRange(_ s: StatEntry) -> (Int, Int) {
+        let b = s.baseStat
+        if s.stat.name == "hp" {
+            if pokemon.name == "shedinja" { return (1, 1) }
+            return (2 * b + 110, 2 * b + 204)
+        }
+        return (Int(Double(2 * b + 5) * 0.9), Int(Double(2 * b + 99) * 1.1))
     }
 
     private func barColor(_ value: Int) -> Color {
@@ -311,6 +493,28 @@ struct StatsSection: View {
     }
 }
 
+struct WeaknessGrid: View {
+    let types: [String]
+
+    var body: some View {
+        let profile = PokeType.defensiveProfile(types)
+        let groups: [(String, Double)] = [("4×", 4), ("2×", 2), ("½×", 0.5), ("¼×", 0.25), ("0×", 0)]
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(groups, id: \.0) { group in
+                let list = profile.filter { $0.value == group.1 }.map(\.type)
+                if !list.isEmpty {
+                    HStack(alignment: .top) {
+                        Text(group.0).font(.subheadline.bold()).frame(width: 30, alignment: .leading)
+                        FlowLayout(spacing: 4) {
+                            ForEach(list, id: \.self) { TypeBadge(type: $0, small: true) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 // MARK: - Evolução
 
 struct EvolutionSection: View {
@@ -318,6 +522,26 @@ struct EvolutionSection: View {
 
     @State private var chain: EvolutionChain?
     @State private var failed = false
+
+    var body: some View {
+        SectionCard(title: "Evolução") {
+            if let chain {
+                EvolutionChainView(chain: chain.chain)
+            } else if failed || chainURL == nil {
+                Text("Não foi possível carregar a evolução.").foregroundStyle(.secondary)
+            } else {
+                LoadingView()
+            }
+        }
+        .task(id: chainURL) {
+            guard let chainURL else { return }
+            do { chain = try await API.shared.get(EvolutionChain.self, url: chainURL) } catch { failed = true }
+        }
+    }
+}
+
+struct EvolutionChainView: View {
+    let chain: ChainLink
 
     private struct Step: Hashable {
         let from: NamedResource
@@ -327,44 +551,33 @@ struct EvolutionSection: View {
 
     private func steps(_ link: ChainLink) -> [Step] {
         link.evolvesTo.flatMap { next -> [Step] in
-            let conditions = next.evolutionDetails.map(describe).joined(separator: " ou ")
+            let conditions = next.evolutionDetails.map(EvolutionText.describe).joined(separator: " ou ")
             return [Step(from: link.species, to: next.species, conditions: conditions)] + steps(next)
         }
     }
 
     var body: some View {
-        SectionCard(title: "Cadeia evolutiva") {
-            if let chain {
-                let list = steps(chain.chain)
-                if list.isEmpty {
-                    Text("Este Pokémon não evolui.").foregroundStyle(.secondary)
-                    card(chain.chain.species)
-                } else {
-                    ForEach(list, id: \.self) { step in
-                        HStack {
-                            card(step.from)
-                            VStack(spacing: 4) {
-                                Image(systemName: "arrow.right")
-                                Text(step.conditions)
-                                    .font(.caption2)
-                                    .multilineTextAlignment(.center)
-                                    .foregroundStyle(.secondary)
-                            }
-                            .frame(maxWidth: .infinity)
-                            card(step.to)
+        let list = steps(chain)
+        VStack(spacing: 8) {
+            if list.isEmpty {
+                card(chain.species)
+                Text("Este Pokémon não evolui.").font(.caption).foregroundStyle(.secondary)
+            } else {
+                ForEach(list, id: \.self) { step in
+                    HStack {
+                        card(step.from)
+                        VStack(spacing: 4) {
+                            Image(systemName: "arrow.right")
+                            Text(step.conditions)
+                                .font(.caption2)
+                                .multilineTextAlignment(.center)
+                                .foregroundStyle(.secondary)
                         }
-                        Divider()
+                        .frame(maxWidth: .infinity)
+                        card(step.to)
                     }
                 }
-            } else if failed || chainURL == nil {
-                Text("Não foi possível carregar a evolução.").foregroundStyle(.secondary)
-            } else {
-                LoadingView()
             }
-        }
-        .task {
-            guard let chainURL, chain == nil else { return }
-            do { chain = try await API.shared.get(EvolutionChain.self, url: chainURL) } catch { failed = true }
         }
     }
 
@@ -372,15 +585,20 @@ struct EvolutionSection: View {
         let id = species.id ?? 0
         return NavigationLink(value: Route.pokemon(id)) {
             VStack(spacing: 2) {
-                RemoteImage(url: Sprites.artwork(id)).frame(width: 72, height: 72)
+                RemoteImage(url: Sprites.artwork(id))
+                    .frame(width: 64, height: 64)
+                    .padding(6)
+                    .background(Color(.systemGray6), in: Circle())
                 Text(species.name.pretty).font(.caption).lineLimit(1)
             }
-            .frame(width: 90)
+            .frame(width: 88)
         }
         .buttonStyle(.plain)
     }
+}
 
-    private func describe(_ d: EvolutionDetail) -> String {
+enum EvolutionText {
+    static func describe(_ d: EvolutionDetail) -> String {
         var parts: [String] = []
         switch d.trigger.name {
         case "level-up": parts.append(d.minLevel.map { "Nível \($0)" } ?? "Subir de nível")
@@ -408,83 +626,11 @@ struct EvolutionSection: View {
     }
 }
 
-// MARK: - Golpes
-
-struct MovesSection: View {
-    let pokemon: Pokemon
-
-    @State private var versionGroup: String = ""
-
-    private var versionGroups: [NamedResource] {
-        let all = Set(pokemon.moves.flatMap { $0.versionGroupDetails.map(\.versionGroup) })
-        return all.sorted { ($0.id ?? 0) > ($1.id ?? 0) }
-    }
-
-    private struct Learned: Hashable {
-        let move: String
-        let method: String
-        let level: Int
-    }
-
-    private var learned: [Learned] {
-        pokemon.moves.flatMap { m in
-            m.versionGroupDetails
-                .filter { $0.versionGroup.name == versionGroup }
-                .map { Learned(move: m.move.name, method: $0.moveLearnMethod.name, level: $0.levelLearnedAt) }
-        }
-    }
-
-    var body: some View {
-        VStack(spacing: 16) {
-            if versionGroups.isEmpty {
-                SectionCard(title: "Golpes") { Text("Nenhum golpe registrado.").foregroundStyle(.secondary) }
-            } else {
-                Picker("Jogo", selection: $versionGroup) {
-                    ForEach(versionGroups, id: \.name) { Text($0.name.pretty).tag($0.name) }
-                }
-                .pickerStyle(.menu)
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                let methods = ["level-up", "machine", "egg", "tutor"]
-                let others = Set(learned.map(\.method)).subtracting(methods).sorted()
-                ForEach(methods + others, id: \.self) { method in
-                    let list = learned.filter { $0.method == method }
-                        .sorted { $0.level == $1.level ? $0.move < $1.move : $0.level < $1.level }
-                    if !list.isEmpty {
-                        SectionCard(title: Labels.learnMethod(method)) {
-                            ForEach(list, id: \.self) { item in
-                                NavigationLink(value: Route.move(item.move)) {
-                                    HStack {
-                                        if method == "level-up" {
-                                            Text(item.level == 0 ? "Evo" : "Nv. \(item.level)")
-                                                .font(.caption.monospacedDigit())
-                                                .foregroundStyle(.secondary)
-                                                .frame(width: 44, alignment: .leading)
-                                        }
-                                        Text(item.move.pretty)
-                                        Spacer()
-                                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
-                                    }
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        .onAppear {
-            if versionGroup.isEmpty || !versionGroups.contains(where: { $0.name == versionGroup }) {
-                versionGroup = versionGroups.first?.name ?? ""
-            }
-        }
-    }
-}
-
 // MARK: - Locais
 
 struct LocationsSection: View {
     let pokemonId: Int
+    @EnvironmentObject private var store: DexStore
 
     @State private var encounters: [LocationAreaEncounter]?
     @State private var failed = false
@@ -496,24 +642,23 @@ struct LocationsSection: View {
         let chance: Int
     }
 
-    /// Agrupa por jogo -> local
     private var byVersion: [(version: String, rows: [Row])] {
         guard let encounters else { return [] }
+        let allowed = Set(store.game.versions.map(\.id))
         var dict: [String: [Row]] = [:]
         for enc in encounters {
             for v in enc.versionDetails {
-                let methods = Set(v.encounterDetails.map(\.method.name))
-                for method in methods {
+                if !store.game.isNational && !allowed.contains(v.version.name) { continue }
+                for method in Set(v.encounterDetails.map(\.method.name)) {
                     let details = v.encounterDetails.filter { $0.method.name == method }
                     let minL = details.map(\.minLevel).min() ?? 0
                     let maxL = details.map(\.maxLevel).max() ?? 0
-                    let chance = min(details.reduce(0) { $0 + $1.chance }, 100)
                     dict[v.version.name, default: []].append(
                         Row(
                             area: enc.locationArea.name.replacingOccurrences(of: "-area", with: "").pretty,
                             method: method,
                             levels: minL == maxL ? "Nv. \(minL)" : "Nv. \(minL)–\(maxL)",
-                            chance: chance
+                            chance: min(details.reduce(0) { $0 + $1.chance }, 100)
                         )
                     )
                 }
@@ -525,31 +670,30 @@ struct LocationsSection: View {
     }
 
     var body: some View {
-        VStack(spacing: 16) {
+        SectionCard(title: "Localizações") {
             if let encounters {
-                if encounters.isEmpty {
-                    SectionCard(title: "Locais") {
-                        Text("Não aparece na natureza. Pode ser obtido por evolução, ovo, troca ou evento.")
-                            .foregroundStyle(.secondary)
-                    }
+                let groups = byVersion
+                if groups.isEmpty {
+                    Text(encounters.isEmpty
+                         ? "Não aparece na natureza. Pode ser obtido por evolução, ovo, troca ou evento."
+                         : "Não aparece na natureza em \(store.game.name).")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
                 } else {
-                    ForEach(byVersion, id: \.version) { group in
-                        SectionCard(title: "Pokémon \(group.version.pretty)") {
-                            ForEach(group.rows, id: \.self) { row in
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(row.area).font(.subheadline.bold())
-                                    Text("\(Labels.encounterMethod(row.method)) · \(row.levels) · \(row.chance)%")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
+                    ForEach(groups, id: \.version) { group in
+                        Text("Pokémon \(group.version.pretty)").font(.subheadline.bold())
+                        ForEach(group.rows, id: \.self) { row in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(row.area).font(.subheadline)
+                                Text("\(Labels.encounterMethod(row.method)) · \(row.levels) · \(row.chance)%")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
                             }
                         }
                     }
                 }
             } else if failed {
-                SectionCard(title: "Locais") {
-                    Text("Não foi possível carregar os locais.").foregroundStyle(.secondary)
-                }
+                Text("Não foi possível carregar os locais.").foregroundStyle(.secondary)
             } else {
                 LoadingView()
             }
@@ -558,6 +702,319 @@ struct LocationsSection: View {
             encounters = nil
             failed = false
             do { encounters = try await API.shared.encounters(pokemonId) } catch { failed = true }
+        }
+    }
+}
+
+// MARK: - Aba Movimentos
+
+actor MoveCache {
+    static let shared = MoveCache()
+    private var cache: [String: Move] = [:]
+
+    func get(_ name: String) async -> Move? {
+        if let m = cache[name] { return m }
+        guard let m = try? await API.shared.move(name) else { return nil }
+        cache[name] = m
+        return m
+    }
+}
+
+struct MovesTab: View {
+    let pokemon: Pokemon
+    @EnvironmentObject private var store: DexStore
+
+    @State private var method = "level-up"
+    @State private var versionGroup = ""
+    @State private var details: [String: Move] = [:]
+
+    private var versionGroups: [NamedResource] {
+        let all = Set(pokemon.moves.flatMap { $0.versionGroupDetails.map(\.versionGroup) })
+        return all.sorted { ($0.id ?? 0) > ($1.id ?? 0) }
+    }
+
+    private struct Learned: Hashable {
+        let move: String
+        let level: Int
+    }
+
+    private func learned(_ method: String) -> [Learned] {
+        pokemon.moves.flatMap { m in
+            m.versionGroupDetails
+                .filter { $0.versionGroup.name == versionGroup && $0.moveLearnMethod.name == method }
+                .map { Learned(move: m.move.name, level: $0.levelLearnedAt) }
+        }
+        .sorted { $0.level == $1.level ? $0.move < $1.move : $0.level < $1.level }
+    }
+
+    private var methods: [String] {
+        let present = Set(pokemon.moves.flatMap { m in
+            m.versionGroupDetails.filter { $0.versionGroup.name == versionGroup }.map(\.moveLearnMethod.name)
+        })
+        let base = ["level-up", "machine", "egg", "tutor"]
+        return base + present.subtracting(base).sorted()
+    }
+
+    var body: some View {
+        VStack(spacing: 12) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(methods, id: \.self) { m in
+                        Button { method = m } label: {
+                            Chip(active: method == m) { Text(Labels.learnMethod(m)) }
+                        }
+                        .tint(.primary)
+                    }
+                    Menu {
+                        Picker("Jogo", selection: $versionGroup) {
+                            ForEach(versionGroups, id: \.name) { Text($0.name.pretty).tag($0.name) }
+                        }
+                    } label: {
+                        Chip {
+                            HStack(spacing: 4) {
+                                Image(systemName: "gamecontroller")
+                                Text(versionGroup.pretty)
+                                Image(systemName: "chevron.down").font(.caption2)
+                            }
+                        }
+                    }
+                    .tint(.primary)
+                }
+            }
+
+            let list = learned(method)
+            SectionCard {
+                HStack {
+                    Text(method == "level-up" ? "Nível" : "").frame(width: 40, alignment: .leading)
+                    Text("Movimento").frame(maxWidth: .infinity)
+                    Text("Poder").frame(width: 40)
+                    Text("Prec.").frame(width: 40)
+                    Text("PP").frame(width: 28)
+                }
+                .font(.caption.bold())
+                .foregroundStyle(.secondary)
+
+                if list.isEmpty {
+                    Text("Nenhum movimento por este método neste jogo.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+
+                ForEach(list, id: \.self) { item in
+                    let move = details[item.move]
+                    NavigationLink(value: Route.move(item.move)) {
+                        VStack(spacing: 6) {
+                            HStack {
+                                Group {
+                                    if method == "level-up" {
+                                        Text(item.level == 0 ? "Evo" : "\(item.level)")
+                                    } else {
+                                        Text("")
+                                    }
+                                }
+                                .frame(width: 40, alignment: .leading)
+                                Text(move?.names.localized(fallback: item.move.pretty) ?? item.move.pretty)
+                                    .frame(maxWidth: .infinity)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.8)
+                                Text(move?.power.map(String.init) ?? "-").frame(width: 40)
+                                Text(move?.accuracy.map { "\($0)%" } ?? "-").frame(width: 40)
+                                Text(move?.pp.map(String.init) ?? "-").frame(width: 28)
+                            }
+                            .font(.subheadline)
+                            if let move {
+                                HStack(spacing: 8) {
+                                    TypeBar(type: move.type.name, height: 26)
+                                    CategoryBar(damageClass: move.damageClass?.name ?? "status", height: 26)
+                                }
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                    .buttonStyle(.plain)
+                    Divider()
+                }
+            }
+            .task(id: "\(versionGroup)-\(method)") { await loadDetails(list.map(\.move)) }
+        }
+        .onAppear {
+            if versionGroup.isEmpty {
+                let preferred = store.game.id
+                versionGroup = versionGroups.contains(where: { $0.name == preferred })
+                    ? preferred
+                    : (versionGroups.first?.name ?? "")
+            }
+        }
+    }
+
+    private func loadDetails(_ names: [String]) async {
+        let missing = names.filter { details[$0] == nil }
+        await withTaskGroup(of: (String, Move?).self) { group in
+            for name in missing {
+                group.addTask { (name, await MoveCache.shared.get(name)) }
+            }
+            for await (name, move) in group {
+                if let move { details[name] = move }
+            }
+        }
+    }
+}
+
+// MARK: - Aba Galeria
+
+struct GalleryTab: View {
+    let pokemonId: Int
+    let open: (GalleryImage) -> Void
+
+    private var images: [GalleryImage] {
+        let r = Sprites.root
+        let id = pokemonId
+        return [
+            GalleryImage(title: "Arte oficial", url: Sprites.artwork(id)),
+            GalleryImage(title: "Arte oficial brilhante", url: Sprites.artwork(id, shiny: true)),
+            GalleryImage(title: "HOME", url: URL(string: "\(r)/other/home/\(id).png")),
+            GalleryImage(title: "HOME brilhante", url: URL(string: "\(r)/other/home/shiny/\(id).png")),
+            GalleryImage(title: "Sprite", url: URL(string: "\(r)/\(id).png"), pixelated: true),
+            GalleryImage(title: "Sprite brilhante", url: URL(string: "\(r)/shiny/\(id).png"), pixelated: true),
+            GalleryImage(title: "Costas", url: URL(string: "\(r)/back/\(id).png"), pixelated: true),
+            GalleryImage(title: "Costas brilhante", url: URL(string: "\(r)/back/shiny/\(id).png"), pixelated: true),
+        ]
+    }
+
+    var body: some View {
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
+            ForEach(images) { image in
+                Button { open(image) } label: {
+                    VStack(spacing: 6) {
+                        RemoteImage(url: image.url, pixelated: image.pixelated)
+                            .frame(height: 130)
+                        Text(image.title).font(.caption).foregroundStyle(.secondary)
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity)
+                    .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 18))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+}
+
+struct ImageViewer: View {
+    let image: GalleryImage
+    let title: String
+    let color: Color
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var scale: CGFloat = 1
+    @State private var lastScale: CGFloat = 1
+    @State private var offset: CGSize = .zero
+    @State private var lastOffset: CGSize = .zero
+
+    var body: some View {
+        ZStack {
+            LinearGradient(colors: [color.opacity(0.35), Color(.systemBackground), color.opacity(0.35)],
+                           startPoint: .top, endPoint: .bottom)
+                .ignoresSafeArea()
+
+            RemoteImage(url: image.url, pixelated: image.pixelated)
+                .padding()
+                .scaleEffect(scale)
+                .offset(offset)
+                .gesture(
+                    MagnifyGesture()
+                        .onChanged { value in scale = max(1, lastScale * value.magnification) }
+                        .onEnded { _ in lastScale = scale }
+                        .simultaneously(with: DragGesture()
+                            .onChanged { value in
+                                guard scale > 1 else { return }
+                                offset = CGSize(width: lastOffset.width + value.translation.width,
+                                                height: lastOffset.height + value.translation.height)
+                            }
+                            .onEnded { _ in lastOffset = offset })
+                )
+                .onTapGesture(count: 2) {
+                    withAnimation {
+                        if scale > 1 {
+                            scale = 1; lastScale = 1; offset = .zero; lastOffset = .zero
+                        } else {
+                            scale = 2.5; lastScale = 2.5
+                        }
+                    }
+                }
+
+            VStack {
+                HStack {
+                    Spacer()
+                    Text(title)
+                        .font(.subheadline)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(.regularMaterial, in: Capsule())
+                    Spacer()
+                }
+                .overlay(alignment: .trailing) {
+                    Button { dismiss() } label: {
+                        Image(systemName: "xmark").font(.title3).padding()
+                    }
+                    .tint(.primary)
+                }
+                Spacer()
+                Text("Toque duas vezes ou faça pinça para dar zoom.\n\(image.title)")
+                    .font(.caption)
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(.secondary)
+                    .padding(10)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+            }
+            .padding()
+        }
+    }
+}
+
+// MARK: - Aba Equipes
+
+struct TeamsTab: View {
+    let pokemonId: Int
+    @EnvironmentObject private var store: DexStore
+
+    var body: some View {
+        SectionCard(title: "Adicionar a uma equipe") {
+            if store.teams.isEmpty {
+                Text("Você ainda não tem equipes.").font(.subheadline).foregroundStyle(.secondary)
+            }
+            ForEach(store.teams) { team in
+                let inTeam = team.members.contains(pokemonId)
+                Button { store.toggleMember(pokemonId, team: team.id) } label: {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(team.name).font(.subheadline.bold())
+                            HStack(spacing: 2) {
+                                ForEach(team.members, id: \.self) { id in
+                                    RemoteImage(url: Sprites.icon(id), pixelated: true).frame(width: 30, height: 30)
+                                }
+                                if team.members.isEmpty {
+                                    Text("Vazia").font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        Spacer()
+                        Image(systemName: inTeam ? "checkmark.circle.fill" : (team.members.count >= 6 ? "xmark.circle" : "plus.circle"))
+                            .font(.title3)
+                            .foregroundStyle(inTeam ? Color.green : Color.secondary)
+                    }
+                }
+                .buttonStyle(.plain)
+                Divider()
+            }
+            Button {
+                let team = store.newTeam()
+                store.toggleMember(pokemonId, team: team.id)
+            } label: {
+                Label("Nova equipe com este Pokémon", systemImage: "plus")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
         }
     }
 }

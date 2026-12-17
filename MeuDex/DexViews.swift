@@ -1,0 +1,992 @@
+import SwiftUI
+
+// MARK: - Dex de Brilhantes
+
+struct ShinyDexView: View {
+    @EnvironmentObject private var store: DexStore
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 3)
+
+    var body: some View {
+        let items = store.items
+        let done = items.filter { store.shinyCaught.contains($0.id) }.count
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Image(systemName: "sparkles").foregroundStyle(.yellow)
+                ProgressView(value: Double(done), total: Double(max(items.count, 1)))
+                    .tint(.yellow)
+                Text("\(items.isEmpty ? 0 : done * 100 / items.count)% · \(done)/\(items.count)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal)
+            .padding(.vertical, 10)
+
+            ScrollView {
+                LazyVGrid(columns: columns, spacing: 10) {
+                    ForEach(items) { item in
+                        ShinyCell(item: item)
+                    }
+                }
+                .padding(.horizontal)
+                .padding(.bottom, 30)
+            }
+        }
+    }
+}
+
+struct ShinyCell: View {
+    let item: ListItem
+    @EnvironmentObject private var store: DexStore
+
+    var body: some View {
+        let type = store.types(item.id).first
+        let owned = store.shinyCaught.contains(item.id)
+        VStack(spacing: 4) {
+            RemoteImage(url: Sprites.artwork(item.id, shiny: true))
+                .frame(width: 80, height: 80)
+                .background(Circle().fill(.white.opacity(0.6)))
+            Text(Labels.number(item.number)).font(.system(size: 10).monospacedDigit()).foregroundStyle(.secondary)
+            Text(item.entry.displayName).font(.caption).lineLimit(2).multilineTextAlignment(.center)
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, minHeight: 150)
+        .background(PokeType.pastel(type, amount: owned ? 0.5 : 0.2), in: RoundedRectangle(cornerRadius: 16))
+        .overlay(alignment: .topTrailing) {
+            Button { store.toggle(\.shinyCaught, item.id) } label: {
+                Image(systemName: owned ? "sparkles" : "sparkle")
+                    .foregroundStyle(owned ? Color.orange : Color.secondary)
+                    .padding(8)
+            }
+        }
+        .onTapGesture { store.path.append(Route.pokemon(item.id)) }
+    }
+}
+
+// MARK: - Dex de Movimentos
+
+struct MovesDexView: View {
+    @State private var moves: [NamedResource] = []
+    @State private var search = ""
+    @State private var failed = false
+
+    private var filtered: [NamedResource] {
+        let q = search.lowercased().replacingOccurrences(of: " ", with: "-")
+        return q.isEmpty ? moves : moves.filter { $0.name.contains(q) }
+    }
+
+    var body: some View {
+        Group {
+            if moves.isEmpty {
+                if failed {
+                    ErrorView(message: "Não foi possível carregar os movimentos.") { Task { await load() } }
+                } else {
+                    LoadingView()
+                }
+            } else {
+                List(filtered, id: \.name) { move in
+                    NavigationLink(value: Route.move(move.name)) { MoveRow(name: move.name) }
+                }
+                .listStyle(.plain)
+            }
+        }
+        .searchable(text: $search, prompt: "Buscar movimento (em inglês)")
+        .task { await load() }
+    }
+
+    private func load() async {
+        guard moves.isEmpty else { return }
+        failed = false
+        do {
+            moves = try await API.shared.get(PagedList.self, path: "move?limit=2000").results
+                .filter { ($0.id ?? 0) < 10000 }
+                .sorted { $0.name < $1.name }
+        } catch {
+            failed = true
+        }
+    }
+}
+
+struct MoveRow: View {
+    let name: String
+    @State private var move: Move?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(move?.names.localized(fallback: name.pretty) ?? name.pretty).font(.subheadline.bold())
+                Spacer()
+                if let move {
+                    Text("Poder \(move.power.map(String.init) ?? "-") · Prec. \(move.accuracy.map { "\($0)%" } ?? "-") · PP \(move.pp.map(String.init) ?? "-")")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+            if let move {
+                HStack(spacing: 8) {
+                    TypeBar(type: move.type.name, height: 24)
+                    CategoryBar(damageClass: move.damageClass?.name ?? "status", height: 24)
+                }
+            }
+        }
+        .task { if move == nil { move = await MoveCache.shared.get(name) } }
+    }
+}
+
+struct MoveDetailView: View {
+    let name: String
+    @EnvironmentObject private var store: DexStore
+    @State private var move: Move?
+    @State private var failed = false
+
+    var body: some View {
+        List {
+            if let move {
+                Section {
+                    HStack(spacing: 8) {
+                        TypeBar(type: move.type.name)
+                        CategoryBar(damageClass: move.damageClass?.name ?? "status")
+                    }
+                    InfoRow(label: "Poder", value: move.power.map(String.init) ?? "—")
+                    InfoRow(label: "Precisão", value: move.accuracy.map { "\($0)%" } ?? "—")
+                    InfoRow(label: "PP", value: move.pp.map(String.init) ?? "—")
+                    if let p = move.priority, p != 0 { InfoRow(label: "Prioridade", value: p > 0 ? "+\(p)" : "\(p)") }
+                    if let g = move.generation {
+                        InfoRow(label: "Introduzido na", value: g.name.replacingOccurrences(of: "generation-", with: "Geração ").uppercased())
+                    }
+                }
+                if let effect = Lang.pick(move.effectEntries, language: \.language.name, value: \.shortEffect) {
+                    Section("Efeito") {
+                        Text(effect.replacingOccurrences(of: "$effect_chance", with: "\(move.effectChance ?? 0)"))
+                    }
+                }
+                if let flavor = Lang.pick(move.flavorTextEntries, language: \.language.name, value: \.flavorText) {
+                    Section("Descrição no jogo") { Text(flavor.cleanedFlavor) }
+                }
+                let learners = move.learnedByPokemon.compactMap { $0.id }.compactMap { store.entry($0) }
+                if !learners.isEmpty {
+                    Section("Pokémon que aprendem (\(learners.count))") {
+                        ForEach(learners) { e in
+                            NavigationLink(value: Route.pokemon(e.id)) { SmallPokemonRow(entry: e) }
+                        }
+                    }
+                }
+            } else if failed {
+                Text("Não foi possível carregar este movimento.").foregroundStyle(.secondary)
+            } else {
+                LoadingView()
+            }
+        }
+        .navigationTitle(move?.names.localized(fallback: name.pretty) ?? name.pretty)
+        .task {
+            guard move == nil else { return }
+            move = await MoveCache.shared.get(name)
+            failed = move == nil
+        }
+    }
+}
+
+struct SmallPokemonRow: View {
+    let entry: DexEntry
+    var note: String? = nil
+    @EnvironmentObject private var store: DexStore
+
+    var body: some View {
+        HStack(spacing: 10) {
+            RemoteImage(url: Sprites.artwork(entry.id))
+                .frame(width: 44, height: 44)
+                .background(PokeType.pastel(store.types(entry.id).first), in: Circle())
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(Labels.number(store.number(for: entry))).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    Text(entry.displayName).font(.subheadline)
+                }
+                HStack(spacing: 4) {
+                    ForEach(store.types(entry.id), id: \.self) { TypeBadge(type: $0, small: true) }
+                    if let note { Text(note).font(.caption2).foregroundStyle(.secondary) }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Dex de Habilidades
+
+struct AbilitiesDexView: View {
+    @State private var abilities: [NamedResource] = []
+    @State private var search = ""
+    @State private var failed = false
+
+    private var filtered: [NamedResource] {
+        let q = search.lowercased().replacingOccurrences(of: " ", with: "-")
+        return q.isEmpty ? abilities : abilities.filter { $0.name.contains(q) }
+    }
+
+    var body: some View {
+        Group {
+            if abilities.isEmpty {
+                if failed {
+                    ErrorView(message: "Não foi possível carregar as habilidades.") { Task { await load() } }
+                } else {
+                    LoadingView()
+                }
+            } else {
+                List(filtered, id: \.name) { a in
+                    NavigationLink(value: Route.ability(a.name)) { AbilityRow(name: a.name) }
+                }
+                .listStyle(.plain)
+            }
+        }
+        .searchable(text: $search, prompt: "Buscar habilidade (em inglês)")
+        .task { await load() }
+    }
+
+    private func load() async {
+        guard abilities.isEmpty else { return }
+        failed = false
+        do {
+            abilities = try await API.shared.get(PagedList.self, path: "ability?limit=1000").results
+                .filter { ($0.id ?? 0) < 10000 }
+                .sorted { $0.name < $1.name }
+        } catch {
+            failed = true
+        }
+    }
+}
+
+struct AbilityRow: View {
+    let name: String
+    @State private var ability: Ability?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(ability?.names.localized(fallback: name.pretty) ?? name.pretty).font(.subheadline.bold())
+            if let ability, let short = Lang.pick(ability.effectEntries, language: \.language.name, value: \.shortEffect) {
+                Text(short).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+        }
+        .task {
+            if ability == nil { ability = try? await API.shared.ability(name) }
+        }
+    }
+}
+
+struct AbilityDetailView: View {
+    let name: String
+    @EnvironmentObject private var store: DexStore
+    @State private var ability: Ability?
+    @State private var failed = false
+
+    var body: some View {
+        List {
+            if let ability {
+                if let effect = Lang.pick(ability.effectEntries, language: \.language.name, value: \.effect) {
+                    Section("Efeito") { Text(effect.cleanedFlavor) }
+                }
+                if let flavor = Lang.pick(ability.flavorTextEntries, language: \.language.name, value: \.flavorText) {
+                    Section("Descrição no jogo") { Text(flavor.cleanedFlavor) }
+                }
+                Section("Pokémon com esta habilidade") {
+                    ForEach(ability.pokemon, id: \.pokemon.name) { p in
+                        if let id = p.pokemon.id, let e = store.entry(id) {
+                            NavigationLink(value: Route.pokemon(id)) {
+                                SmallPokemonRow(entry: e, note: p.isHidden ? "Oculta" : nil)
+                            }
+                        }
+                    }
+                }
+            } else if failed {
+                Text("Não foi possível carregar esta habilidade.").foregroundStyle(.secondary)
+            } else {
+                LoadingView()
+            }
+        }
+        .navigationTitle(ability?.names.localized(fallback: name.pretty) ?? name.pretty)
+        .task {
+            guard ability == nil else { return }
+            do { ability = try await API.shared.ability(name) } catch { failed = true }
+        }
+    }
+}
+
+// MARK: - Dex de Itens
+
+struct ItemsDexView: View {
+    @AppStorage("hideItemTips") private var hideTips = false
+    @State private var categories: [NamedResource] = []
+    @State private var category: String?
+    @State private var items: [NamedResource] = []
+    @State private var search = ""
+    @State private var failed = false
+
+    private var filtered: [NamedResource] {
+        let q = search.lowercased().replacingOccurrences(of: " ", with: "-")
+        return q.isEmpty ? items : items.filter { $0.name.contains(q) }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 10) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        Menu {
+                            Picker("Categoria", selection: $category) {
+                                Text("Todas as categorias").tag(String?.none)
+                                ForEach(categories, id: \.name) { c in Text(c.name.pretty).tag(String?.some(c.name)) }
+                            }
+                        } label: {
+                            Chip(active: category != nil) {
+                                HStack(spacing: 4) {
+                                    Text(category?.pretty ?? "Categorias de itens")
+                                    Image(systemName: "chevron.down").font(.caption2)
+                                }
+                            }
+                        }
+                        .tint(.primary)
+                    }
+                    .padding(.horizontal)
+                }
+
+                if !hideTips {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label("Dicas", systemImage: "lightbulb.fill").font(.subheadline.bold())
+                        Text("• Busque pelo nome em inglês no campo de busca.\n• Filtre pelo chip 'Categorias de itens'.\n• Toque em um item para ver todos os detalhes.")
+                            .font(.caption)
+                        HStack {
+                            Spacer()
+                            Button("Entendi") { hideTips = true }.font(.caption.bold())
+                        }
+                    }
+                    .padding()
+                    .background(Color(.systemGray6), in: RoundedRectangle(cornerRadius: 16))
+                    .padding(.horizontal)
+                }
+
+                if items.isEmpty {
+                    if failed {
+                        ErrorView(message: "Não foi possível carregar os itens.") { Task { await loadItems() } }
+                    } else {
+                        LoadingView()
+                    }
+                } else {
+                    LazyVStack(spacing: 10) {
+                        ForEach(filtered, id: \.name) { item in
+                            NavigationLink(value: Route.item(item.name)) { ItemCard(name: item.name) }
+                                .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal)
+                }
+            }
+            .padding(.bottom, 30)
+        }
+        .searchable(text: $search, prompt: "Buscar item (em inglês)")
+        .task {
+            if categories.isEmpty {
+                categories = (try? await API.shared.get(PagedList.self, path: "item-category?limit=200").results
+                    .sorted { $0.name < $1.name }) ?? []
+            }
+        }
+        .task(id: category) { await loadItems() }
+    }
+
+    private func loadItems() async {
+        failed = false
+        items = []
+        do {
+            if let category {
+                items = try await API.shared.get(ItemCategory.self, path: "item-category/\(category)").items
+            } else {
+                items = try await API.shared.get(PagedList.self, path: "item?limit=3000").results
+                    .filter { ($0.id ?? 0) < 10000 }
+            }
+        } catch {
+            failed = true
+        }
+    }
+}
+
+enum ItemSprites {
+    static func url(_ name: String) -> URL? {
+        URL(string: "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/items/\(name).png")
+    }
+}
+
+struct ItemCard: View {
+    let name: String
+    @State private var item: Item?
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(item?.category.name.pretty ?? " ")
+                    .font(.caption2)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color(.systemGray5), in: Capsule())
+                Text(item?.names.localized(fallback: name.pretty) ?? name.pretty).font(.headline)
+                if let item, let text = Lang.pick(item.flavorTextEntries, language: \.language.name, value: \.text) {
+                    Text(text.cleanedFlavor).font(.caption).foregroundStyle(.secondary).lineLimit(3)
+                }
+            }
+            Spacer()
+            RemoteImage(url: ItemSprites.url(name), pixelated: true).frame(width: 40, height: 40)
+        }
+        .padding()
+        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
+        .task { if item == nil { item = try? await API.shared.get(Item.self, path: "item/\(name)") } }
+    }
+}
+
+struct ItemDetailView: View {
+    let name: String
+    @State private var item: Item?
+    @State private var failed = false
+
+    var body: some View {
+        List {
+            if let item {
+                Section {
+                    HStack {
+                        Spacer()
+                        RemoteImage(url: ItemSprites.url(name), pixelated: true).frame(width: 96, height: 96)
+                        Spacer()
+                    }
+                    InfoRow(label: "Categoria", value: item.category.name.pretty)
+                    if let cost = item.cost, cost > 0 { InfoRow(label: "Preço", value: "₽ \(cost)") }
+                }
+                if let effect = Lang.pick(item.effectEntries, language: \.language.name, value: \.effect) {
+                    Section("Efeito") { Text(effect.cleanedFlavor) }
+                }
+                if let text = Lang.pick(item.flavorTextEntries, language: \.language.name, value: \.text) {
+                    Section("Descrição no jogo") { Text(text.cleanedFlavor) }
+                }
+            } else if failed {
+                Text("Não foi possível carregar este item.").foregroundStyle(.secondary)
+            } else {
+                LoadingView()
+            }
+        }
+        .navigationTitle(item?.names.localized(fallback: name.pretty) ?? name.pretty)
+        .task {
+            guard item == nil else { return }
+            do { item = try await API.shared.get(Item.self, path: "item/\(name)") } catch { failed = true }
+        }
+    }
+}
+
+// MARK: - Dex de Tipos
+
+struct TypesDexView: View {
+    private let columns = [GridItem(.adaptive(minimum: 100), spacing: 12)]
+
+    var body: some View {
+        ScrollView {
+            LazyVGrid(columns: columns, spacing: 12) {
+                ForEach(PokeType.all, id: \.self) { type in
+                    NavigationLink(value: Route.type(type)) {
+                        VStack(spacing: 6) {
+                            Image(systemName: PokeType.icon(type)).font(.title2)
+                            Text(PokeType.name(type)).font(.subheadline.bold())
+                        }
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity, minHeight: 80)
+                        .background(PokeType.color(type), in: RoundedRectangle(cornerRadius: 18))
+                    }
+                }
+            }
+            .padding()
+
+            SectionCard(title: "Tabela de eficácia") {
+                TypeChartGrid()
+            }
+            .padding(.horizontal)
+            .padding(.bottom, 30)
+        }
+        .background(Color(.systemGroupedBackground))
+    }
+}
+
+struct TypeChartGrid: View {
+    var body: some View {
+        ScrollView(.horizontal) {
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 1) {
+                    Text("Atq ↓ / Def →").font(.system(size: 8)).frame(width: 60, height: 26)
+                    ForEach(PokeType.all, id: \.self) { d in
+                        Image(systemName: PokeType.icon(d))
+                            .font(.system(size: 11))
+                            .foregroundStyle(.white)
+                            .frame(width: 26, height: 26)
+                            .background(PokeType.color(d))
+                    }
+                }
+                ForEach(PokeType.all, id: \.self) { a in
+                    HStack(spacing: 1) {
+                        Text(PokeType.name(a))
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 60, height: 26)
+                            .background(PokeType.color(a))
+                        ForEach(PokeType.all, id: \.self) { d in
+                            let m = PokeType.multiplier(attack: a, defense: [d])
+                            Text(m == 1 ? "" : Labels.multiplier(m))
+                                .font(.system(size: 10, weight: .bold))
+                                .frame(width: 26, height: 26)
+                                .background(cellColor(m))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func cellColor(_ m: Double) -> Color {
+        switch m {
+        case 0: Color(.systemGray3)
+        case 0.5: Color.red.opacity(0.3)
+        case 2: Color.green.opacity(0.4)
+        default: Color(.systemGray6)
+        }
+    }
+}
+
+struct TypeDetailView: View {
+    let type: String
+    @EnvironmentObject private var store: DexStore
+
+    private func attack(_ value: Double) -> [String] {
+        PokeType.all.filter { PokeType.multiplier(attack: type, defense: [$0]) == value }
+    }
+
+    private func defense(_ value: Double) -> [String] {
+        PokeType.all.filter { PokeType.multiplier(attack: $0, defense: [type]) == value }
+    }
+
+    private var members: [DexEntry] {
+        store.all.filter { store.types($0.id).contains(type) }
+    }
+
+    var body: some View {
+        List {
+            Section("Ataque") {
+                relation("Super efetivo (2×) contra", attack(2))
+                relation("Pouco efetivo (½×) contra", attack(0.5))
+                relation("Sem efeito (0×) contra", attack(0))
+            }
+            Section("Defesa") {
+                relation("Fraco (2×) contra", defense(2))
+                relation("Resiste (½×) a", defense(0.5))
+                relation("Imune (0×) a", defense(0))
+            }
+            Section("Pokémon deste tipo (\(members.count))") {
+                ForEach(members) { e in
+                    NavigationLink(value: Route.pokemon(e.id)) { SmallPokemonRow(entry: e) }
+                }
+            }
+        }
+        .navigationTitle(PokeType.name(type))
+    }
+
+    @ViewBuilder
+    private func relation(_ title: String, _ types: [String]) -> some View {
+        if !types.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(title).font(.subheadline).foregroundStyle(.secondary)
+                FlowLayout(spacing: 4) {
+                    ForEach(types, id: \.self) { TypeBadge(type: $0, small: true) }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Dex de Evolução
+
+struct EvolutionDexView: View {
+    @State private var chains: [String] = []
+    @State private var failed = false
+
+    var body: some View {
+        Group {
+            if chains.isEmpty {
+                if failed {
+                    ErrorView(message: "Não foi possível carregar as evoluções.") { Task { await load() } }
+                } else {
+                    LoadingView()
+                }
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 12) {
+                        ForEach(chains, id: \.self) { url in
+                            EvolutionChainCard(url: url)
+                        }
+                    }
+                    .padding()
+                }
+                .background(Color(.systemGroupedBackground))
+            }
+        }
+        .task { await load() }
+    }
+
+    private func load() async {
+        guard chains.isEmpty else { return }
+        failed = false
+        do {
+            chains = try await API.shared.get(URLList.self, path: "evolution-chain?limit=1000").results.map(\.url)
+        } catch {
+            failed = true
+        }
+    }
+}
+
+struct EvolutionChainCard: View {
+    let url: String
+    @State private var chain: EvolutionChain?
+
+    var body: some View {
+        SectionCard {
+            if let chain {
+                EvolutionChainView(chain: chain.chain)
+            } else {
+                LoadingView().frame(height: 80)
+            }
+        }
+        .task { if chain == nil { chain = try? await API.shared.get(EvolutionChain.self, url: url) } }
+    }
+}
+
+// MARK: - Dex de Naturezas
+
+struct NaturesDexView: View {
+    var body: some View {
+        List {
+            Section {
+                ForEach(Nature.all) { n in
+                    HStack {
+                        VStack(alignment: .leading) {
+                            Text(n.name).font(.subheadline.bold())
+                            Text(n.id.pretty).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if let up = n.up, let down = n.down {
+                            VStack(alignment: .trailing, spacing: 2) {
+                                Label(Labels.stat(up), systemImage: "arrow.up").foregroundStyle(.red)
+                                Label(Labels.stat(down), systemImage: "arrow.down").foregroundStyle(.blue)
+                            }
+                            .font(.caption)
+                        } else {
+                            Text("Neutra").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            } footer: {
+                Text("A natureza aumenta um status em 10% e diminui outro em 10%.")
+            }
+        }
+    }
+}
+
+// MARK: - Dex de Localizações
+
+struct LocationsDexView: View {
+    @State private var regions: [NamedResource] = []
+    @State private var failed = false
+
+    var body: some View {
+        List {
+            if regions.isEmpty {
+                if failed {
+                    ErrorView(message: "Não foi possível carregar as regiões.") { Task { await load() } }
+                } else {
+                    LoadingView()
+                }
+            }
+            ForEach(regions, id: \.name) { r in
+                NavigationLink(value: Route.region(r.name)) {
+                    Label(r.name.pretty, systemImage: "map")
+                }
+            }
+        }
+        .task { await load() }
+    }
+
+    private func load() async {
+        guard regions.isEmpty else { return }
+        failed = false
+        do {
+            regions = try await API.shared.get(PagedList.self, path: "region").results
+        } catch {
+            failed = true
+        }
+    }
+}
+
+struct RegionView: View {
+    let name: String
+    @State private var region: Region?
+    @State private var search = ""
+
+    var body: some View {
+        List {
+            if let region {
+                let list = region.locations
+                    .filter { search.isEmpty || $0.name.contains(search.lowercased().replacingOccurrences(of: " ", with: "-")) }
+                    .sorted { $0.name < $1.name }
+                ForEach(list, id: \.name) { loc in
+                    NavigationLink(value: Route.location(loc.name)) {
+                        Text(loc.name.replacingOccurrences(of: name + "-", with: "").pretty)
+                    }
+                }
+            } else {
+                LoadingView()
+            }
+        }
+        .searchable(text: $search, prompt: "Buscar local")
+        .navigationTitle(name.pretty)
+        .task { if region == nil { region = try? await API.shared.get(Region.self, path: "region/\(name)") } }
+    }
+}
+
+struct LocationView: View {
+    let name: String
+    @EnvironmentObject private var store: DexStore
+    @State private var areas: [LocationArea] = []
+    @State private var loaded = false
+
+    var body: some View {
+        List {
+            if !loaded {
+                LoadingView()
+            } else if areas.allSatisfy({ $0.pokemonEncounters.isEmpty }) {
+                Text("Nenhum Pokémon registrado neste local.").foregroundStyle(.secondary)
+            }
+            ForEach(areas, id: \.name) { area in
+                let allowed = Set(store.game.versions.map(\.id))
+                let encounters = area.pokemonEncounters.filter { enc in
+                    store.game.isNational || enc.versionDetails.contains { allowed.contains($0.version.name) }
+                }
+                if !encounters.isEmpty {
+                    Section(area.name.replacingOccurrences(of: name + "-", with: "").pretty) {
+                        ForEach(encounters, id: \.pokemon.name) { enc in
+                            if let id = enc.pokemon.id, let e = store.entry(id) {
+                                NavigationLink(value: Route.pokemon(id)) {
+                                    SmallPokemonRow(
+                                        entry: e,
+                                        note: enc.versionDetails.map { $0.version.name.pretty }.joined(separator: ", ")
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle(name.pretty)
+        .task {
+            guard !loaded else { return }
+            if let location = try? await API.shared.get(Location.self, path: "location/\(name)") {
+                var result: [LocationArea] = []
+                for a in location.areas {
+                    if let area = try? await API.shared.get(LocationArea.self, path: "location-area/\(a.name)") {
+                        result.append(area)
+                    }
+                }
+                areas = result
+            }
+            loaded = true
+        }
+    }
+}
+
+// MARK: - Lista de capturados global
+
+struct CaughtListView: View {
+    @EnvironmentObject private var store: DexStore
+    @State private var shinyOnly = false
+
+    private var entries: [DexEntry] {
+        let ids = shinyOnly ? store.shinyCaught : store.caught
+        return store.all.filter { ids.contains($0.id) }
+    }
+
+    var body: some View {
+        List {
+            Section {
+                Picker("Lista", selection: $shinyOnly) {
+                    Text("Capturados (\(store.caught.count))").tag(false)
+                    Text("Brilhantes (\(store.shinyCaught.count))").tag(true)
+                }
+                .pickerStyle(.segmented)
+                let total = store.all.filter(\.isDefault).count
+                let done = store.all.filter { $0.isDefault && store.caught.contains($0.id) }.count
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Pokédex Nacional: \(done) de \(total)").font(.subheadline)
+                    ProgressView(value: Double(done), total: Double(max(total, 1))).tint(.green)
+                }
+            }
+            if entries.isEmpty {
+                Text("Marque Pokémon como capturados pelo ícone ✓ na lista ou na ficha.")
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(entries) { e in
+                NavigationLink(value: Route.pokemon(e.id)) { SmallPokemonRow(entry: e) }
+                    .swipeActions {
+                        Button("Remover", role: .destructive) {
+                            if shinyOnly { store.toggle(\.shinyCaught, e.id) } else { store.toggle(\.caught, e.id) }
+                        }
+                    }
+            }
+        }
+    }
+}
+
+// MARK: - Construtor de equipe
+
+struct TeamsView: View {
+    @EnvironmentObject private var store: DexStore
+
+    var body: some View {
+        List {
+            if store.teams.isEmpty {
+                ContentUnavailableView(
+                    "Nenhuma equipe",
+                    systemImage: "person.3",
+                    description: Text("Crie uma equipe de até 6 Pokémon e veja as fraquezas dela.")
+                )
+            }
+            ForEach(store.teams) { team in
+                NavigationLink(value: Route.team(team.id)) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(team.name).font(.headline)
+                        HStack(spacing: 4) {
+                            ForEach(team.members, id: \.self) { id in
+                                RemoteImage(url: Sprites.artwork(id))
+                                    .frame(width: 40, height: 40)
+                                    .background(PokeType.pastel(store.types(id).first), in: Circle())
+                            }
+                            ForEach(0..<max(0, 6 - team.members.count), id: \.self) { _ in
+                                Circle().stroke(Color(.systemGray4), style: StrokeStyle(lineWidth: 1, dash: [3]))
+                                    .frame(width: 40, height: 40)
+                            }
+                        }
+                    }
+                }
+            }
+            .onDelete { store.teams.remove(atOffsets: $0) }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            Button {
+                let team = store.newTeam()
+                store.path.append(Route.team(team.id))
+            } label: {
+                Image(systemName: "plus")
+                    .font(.title2.bold())
+                    .foregroundStyle(.white)
+                    .frame(width: 58, height: 58)
+                    .background(Color.accentColor, in: Circle())
+                    .shadow(radius: 4, y: 2)
+            }
+            .padding(20)
+        }
+    }
+}
+
+struct TeamDetailView: View {
+    let teamId: UUID
+    @EnvironmentObject private var store: DexStore
+    @State private var showPicker = false
+
+    private var index: Int? { store.teams.firstIndex { $0.id == teamId } }
+
+    var body: some View {
+        if let index {
+            let team = store.teams[index]
+            List {
+                Section("Nome") {
+                    TextField("Nome da equipe", text: $store.teams[index].name)
+                }
+                Section("Membros (\(team.members.count)/6)") {
+                    ForEach(team.members, id: \.self) { id in
+                        if let e = store.entry(id) {
+                            NavigationLink(value: Route.pokemon(id)) { SmallPokemonRow(entry: e) }
+                        }
+                    }
+                    .onDelete { store.teams[index].members.remove(atOffsets: $0) }
+                    if team.members.count < 6 {
+                        Button { showPicker = true } label: { Label("Adicionar Pokémon", systemImage: "plus") }
+                    }
+                }
+                if !team.members.isEmpty {
+                    Section("Fraquezas da equipe") {
+                        TeamCoverage(members: team.members)
+                    }
+                }
+            }
+            .navigationTitle(team.name)
+            .sheet(isPresented: $showPicker) {
+                PokemonPicker { id in store.toggleMember(id, team: teamId) }
+            }
+        } else {
+            ContentUnavailableView("Equipe removida", systemImage: "trash")
+        }
+    }
+}
+
+struct TeamCoverage: View {
+    let members: [Int]
+    @EnvironmentObject private var store: DexStore
+
+    var body: some View {
+        VStack(spacing: 6) {
+            HStack {
+                Text("Tipo de ataque").frame(maxWidth: .infinity, alignment: .leading)
+                Text("Fracos").frame(width: 50)
+                Text("Resistem").frame(width: 60)
+            }
+            .font(.caption.bold())
+            .foregroundStyle(.secondary)
+            ForEach(PokeType.all, id: \.self) { atk in
+                let values = members.map { PokeType.multiplier(attack: atk, defense: store.types($0)) }
+                let weak = values.filter { $0 > 1 }.count
+                let resist = values.filter { $0 < 1 }.count
+                HStack {
+                    TypeBadge(type: atk, small: true).frame(maxWidth: .infinity, alignment: .leading)
+                    Text("\(weak)").frame(width: 50).foregroundStyle(weak >= 3 ? Color.red : Color.primary)
+                    Text("\(resist)").frame(width: 60).foregroundStyle(resist > 0 ? Color.green : Color.secondary)
+                }
+                .font(.subheadline.monospacedDigit())
+            }
+        }
+    }
+}
+
+struct PokemonPicker: View {
+    let pick: (Int) -> Void
+    @EnvironmentObject private var store: DexStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var search = ""
+
+    private var list: [DexEntry] {
+        let q = search.lowercased()
+        return q.isEmpty ? store.all : store.all.filter { $0.displayName.lowercased().contains(q) || "\($0.speciesId)" == q }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List(list) { e in
+                Button {
+                    pick(e.id)
+                    dismiss()
+                } label: {
+                    SmallPokemonRow(entry: e)
+                }
+                .tint(.primary)
+            }
+            .searchable(text: $search, prompt: "Nome ou número")
+            .navigationTitle("Escolher Pokémon")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancelar") { dismiss() } } }
+        }
+    }
+}
